@@ -96,6 +96,7 @@ public final class CompatSettingsActivity extends Activity {
 
     private TextView serviceState, healthState, uploadState, replyState, publicStatus;
     private boolean timezoneAddonMode;
+    private boolean foxAddonMode;
 
     // Dedicated settings context only. Never use a provider/account/guest context ID.
     // Persist before opening the session; failed writes must not silently create ephemeral choices.
@@ -330,6 +331,7 @@ public final class CompatSettingsActivity extends Activity {
         if(url==null)return false;
         timezoneAddonMode=true;
         final boolean foxOptions=url.matches("moz-extension://[a-fA-F0-9-]{36}/content/(options|popup)[.]html");
+        foxAddonMode=foxOptions;
         if(!foxOptions&&(!url.startsWith("moz-extension://")||
             !url.endsWith("/frontend/popup.html"))){
             Toast.makeText(this,"插件设置地址无效",Toast.LENGTH_LONG).show();
@@ -440,6 +442,7 @@ public final class CompatSettingsActivity extends Activity {
                     if(imm!=null)imm.restartInput(browser);
                 }
             });
+            if(foxOptions)FoxyProxyDiagnostics.tabActive(session,true);
             gs.getMethod("loadUri",String.class).invoke(session,url);
         }catch(Exception failure){
             Toast.makeText(this,"插件设置页启动失败；账号数据未清理",Toast.LENGTH_LONG).show();
@@ -938,6 +941,7 @@ public final class CompatSettingsActivity extends Activity {
     @Override protected void onDestroy(){
         pendingVaultAuthentication=null;
         if(timezoneAddonMode){
+            if(foxAddonMode)FoxyProxyDiagnostics.tabActive(timezoneAddonSession,false);
             if(timezoneAddonChoiceDialog!=null)
                 GeckoAddonChoicePrompts.release(timezoneAddonChoiceDialog);
             if(timezoneAddonSession!=null){
