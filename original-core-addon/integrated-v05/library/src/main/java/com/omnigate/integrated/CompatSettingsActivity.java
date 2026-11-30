@@ -96,6 +96,7 @@ public final class CompatSettingsActivity extends Activity {
 
     private TextView serviceState, healthState, uploadState, replyState, publicStatus;
     private boolean timezoneAddonMode;
+    private boolean foxAddonMode;
 
     // Dedicated settings context only. Never use a provider/account/guest context ID.
     // Persist before opening the session; failed writes must not silently create ephemeral choices.
@@ -330,6 +331,7 @@ public final class CompatSettingsActivity extends Activity {
         if(url==null)return false;
         timezoneAddonMode=true;
         final boolean foxOptions=url.matches("moz-extension://[a-fA-F0-9-]{36}/content/(options|popup)[.]html");
+        foxAddonMode=foxOptions;
         if(!foxOptions&&(!url.startsWith("moz-extension://")||
             !url.endsWith("/frontend/popup.html"))){
             Toast.makeText(this,"插件设置地址无效",Toast.LENGTH_LONG).show();
@@ -389,12 +391,35 @@ public final class CompatSettingsActivity extends Activity {
             bar.addView(done,new LinearLayout.LayoutParams(-2,-2));
             page.addView(bar);
             TextView note=text(foxOptions?(url.endsWith("/popup.html")?
-                "请选择上方代理单选项作为全局模式；更多中的 Tab Proxy 仅用于当前标签，不会跨重启保留。选择后重新打开此页核对选中项。":
-                "编辑代理列表后请使用插件自己的 Save 保存；要长期使用某个代理，请返回全局代理模式菜单选择。仅使用可信代理。"):"输入框由 GeckoView 原生 InputConnection 直接连接系统键盘；"+
+                "请使用插件上方全局模式单选项；Tab Proxy 仅用于当前标签。容器选择依赖 Firefox 容器标识，不能视为 OmniPaws 账号空间。PAC 在此 Android 内核不受支持。":
+                "编辑代理列表后请使用插件自己的 Save 保存；容器规则尚未验证与 OmniPaws 空间对应。全局代理请返回模式页。仅使用可信代理。"):"输入框由 GeckoView 原生 InputConnection 直接连接系统键盘；"+
                 "选择时区后点 Save & Apply。建议保持 Spoof HTTP Headers 关闭。",
                 12,0xFFA6ADC8,false);
             note.setPadding(pad,0,pad,pad);
             page.addView(note);
+            if(foxOptions){
+                final String base=url.substring(0,url.indexOf("/content/")+1);
+                LinearLayout tools=new LinearLayout(this);tools.setOrientation(LinearLayout.HORIZONTAL);
+                String[] labels={"模式","设置","Log","IP 检测"};
+                for(int k=0;k<labels.length;k++){
+                    final int index=k;
+                    Button tool=new Button(this);tool.setAllCaps(false);tool.setText(labels[k]);
+                    tool.setTextSize(12);tool.setMinWidth(0);tool.setMinimumWidth(0);
+                    tool.setPadding(0,0,0,0);
+                    tools.addView(tool,new LinearLayout.LayoutParams(0,dp(42),1f));
+                    tool.setOnClickListener(v->{
+                        if(index==3){FoxyProxyDiagnostics.checkIp(this,session);return;}
+                        String destination=base+(index==0?"content/popup.html":
+                            index==1?"content/options.html":"content/options.html?log");
+                        FoxyProxyDiagnostics.load(this,session,destination);
+                    });
+                }
+                page.addView(tools);
+                TextView diagnostic=text("代理连接尚未验证。上方 IP 检测与 Log 不依赖插件通知或新标签页。",12,0xFFA6ADC8,false);
+                diagnostic.setPadding(pad,0,pad,dp(5));
+                page.addView(diagnostic);
+                FoxyProxyDiagnostics.install(this,session,diagnostic);
+            }
             page.addView(browser,new LinearLayout.LayoutParams(-1,0,1));
             setContentView(page);
 
@@ -417,6 +442,7 @@ public final class CompatSettingsActivity extends Activity {
                     if(imm!=null)imm.restartInput(browser);
                 }
             });
+            if(foxOptions)FoxyProxyDiagnostics.tabActive(session,true);
             gs.getMethod("loadUri",String.class).invoke(session,url);
         }catch(Exception failure){
             Toast.makeText(this,"插件设置页启动失败；账号数据未清理",Toast.LENGTH_LONG).show();
@@ -915,6 +941,7 @@ public final class CompatSettingsActivity extends Activity {
     @Override protected void onDestroy(){
         pendingVaultAuthentication=null;
         if(timezoneAddonMode){
+            if(foxAddonMode)FoxyProxyDiagnostics.tabActive(timezoneAddonSession,false);
             if(timezoneAddonChoiceDialog!=null)
                 GeckoAddonChoicePrompts.release(timezoneAddonChoiceDialog);
             if(timezoneAddonSession!=null){

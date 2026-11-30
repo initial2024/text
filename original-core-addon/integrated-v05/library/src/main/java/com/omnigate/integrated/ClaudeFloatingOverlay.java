@@ -1177,6 +1177,7 @@ public final class ClaudeFloatingOverlay {
         if(overlayClock!=null)overlayClock.refresh();
         account.setText(AccountMetadataStore.name(app,selectedProvider,slot)+" ▾");
         caption.setText(selectedProvider.toUpperCase(java.util.Locale.ROOT)+" · 网页悬浮窗");
+        if(!minimized)FoxyProxyDiagnostics.tabActive(created,true);
         navigate(AccountBrowserSlots.home(selectedProvider));
     }
     /**
@@ -1385,6 +1386,7 @@ public final class ClaudeFloatingOverlay {
     private static void setMinimized(boolean value){
         if(root==null||manager==null)return;
         minimized=value;
+        FoxyProxyDiagnostics.tabActive(session,!value);
         // Minimized always returns IME ownership to the underlying app.
         // Expanded starts passive and only acquires focus on direct input.
         setOverlayFocusable(false);
@@ -1458,6 +1460,7 @@ public final class ClaudeFloatingOverlay {
     }
     private static void releaseSession(){
         Object old=session,visual=geckoView;
+        FoxyProxyDiagnostics.tabActive(old,false);
         if(pageProgress!=null)pageProgress.clear();
         if(app!=null)GeckoBrowserTransfers.cancelSession(app,old);
         GeckoBrowserDownloads.cancelSession(old);

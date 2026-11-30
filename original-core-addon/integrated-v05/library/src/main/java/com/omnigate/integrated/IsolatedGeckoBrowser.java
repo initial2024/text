@@ -418,6 +418,7 @@ final class IsolatedGeckoBrowser {
         dialog=new Dialog(host,android.R.style.Theme_Material_NoActionBar){
             @Override public void onWindowFocusChanged(boolean focused){
                 super.onWindowFocusChanged(focused);
+                if(focused&&session!=null)FoxyProxyDiagnostics.tabActive(session,true);
                 if(focused && fullscreenMode){
                     Window window=getWindow();
                     if(window!=null)window.getDecorView().post(()->{
@@ -833,11 +834,13 @@ final class IsolatedGeckoBrowser {
         menu.getMenu().add(0,12,10,"生成新密码（注册时使用）");
         menu.getMenu().add(0,13,11,"填入此空间保存的密码");
         menu.getMenu().add(0,14,12,"🦊 FoxyProxy · 快速切换代理");
+        menu.getMenu().add(0,15,13,"当前空间 · 出口 IP 检测");
         menu.setOnMenuItemClickListener(item->{
             switch(item.getItemId()){
                 case 12:generateForPage();return true;
                 case 13:fillSavedForPage();return true;
                 case 14:GeckoTimezoneAddonUi.quickFox(host,false);return true;
+                case 15:checkCurrentProxyIp();return true;
                 case 1:showPicker(host);return true;
                 case 2:
                     if(selected>=0)AccountQuickSettings.show(host,provider,selected);
@@ -907,6 +910,17 @@ final class IsolatedGeckoBrowser {
             }).show();
     }
 
+    private void checkCurrentProxyIp(){
+        final Object owner=session;
+        if(owner==null||!ownsLiveSession(owner))return;
+        new AlertDialog.Builder(host).setTitle("检测当前账号实际出口 IP")
+            .setMessage("将离开当前网页并在同一 GeckoSession 打开 api.ipify.org；未保存的草稿可能丢失。检测服务会看到出口 IP，不发送账号或密码。")
+            .setNegativeButton("取消",null)
+            .setPositiveButton("检测",(d,w)->{
+                if(session==owner&&ownsLiveSession(owner))navigateTo(FoxyProxyDiagnostics.IP_TEST);
+            }).show();
+    }
+
     private void showDownloads(){
         if(guestWindow||selected<0||session==null){
             state.setText("仅支持已打开的持久账号空间下载列表");return;
@@ -968,11 +982,13 @@ final class IsolatedGeckoBrowser {
         menu.getMenu().add(0,12,9,"生成新密码（注册时使用）");
         if(!guestWindow)menu.getMenu().add(0,13,10,"填入此空间保存的密码");
         menu.getMenu().add(0,14,11,"🦊 FoxyProxy · 快速切换代理");
+        menu.getMenu().add(0,15,12,"当前空间 · 出口 IP 检测");
         menu.setOnMenuItemClickListener(item->{
             switch(item.getItemId()){
                 case 12:generateForPage();return true;
                 case 13:fillSavedForPage();return true;
                 case 14:GeckoTimezoneAddonUi.quickFox(host,false);return true;
+                case 15:checkCurrentProxyIp();return true;
                 case 1:showAddressDialog();return true;
                 case 2:callSession("goBack");return true;
                 case 3:callSession("reload");return true;
@@ -1723,6 +1739,7 @@ final class IsolatedGeckoBrowser {
                         " · Gecko 内容进程终止；请手动点“主页”重建此账号网页。"+
                         " Cookie 和账号空间 ID 未清理，未自动重发请求");
                 });
+            FoxyProxyDiagnostics.tabActive(created,true);
             navigateTo(AccountBrowserSlots.home(provider));
             if(!guestWindow)AccountBrowserStore.select(host,provider,index);
             selected=guestWindow?-1:index;
@@ -1752,6 +1769,7 @@ final class IsolatedGeckoBrowser {
     }
     private void releaseSession(){
         Object prior=session,view=geckoView;
+        FoxyProxyDiagnostics.tabActive(prior,false);
         pageProgress.clear();
         GeckoBrowserTransfers.cancelSession(host,prior);
         GeckoBrowserDownloads.cancelSession(prior);
