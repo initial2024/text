@@ -348,7 +348,14 @@ final class GeckoTimezoneAddonUi {
     }
 
     private static void listAndManage(Activity a){listAndManage(a,false);}
-    private static void listAndManage(Activity a,boolean fox){
+    // Explicit UI shortcut: resolve the installed signed extension, then open
+    // its own global mode page. Never select or persist a proxy on behalf of a user.
+    static void quickFox(Activity a,boolean options){
+        listAndManage(a,true,options?2:1);
+    }
+    private static void listAndManage(Activity a,boolean fox){listAndManage(a,fox,0);}
+    private static void listAndManage(Activity a,boolean fox,int quick){
+        if(a==null||a.isDestroyed()||a.isFinishing())return;
         if(!busy.compareAndSet(false,true)){message(a,"已有扩展操作进行中");return;}
         HandlerThread thread=new HandlerThread("OGTZ03-gecko-list");
         thread.start();
@@ -360,6 +367,7 @@ final class GeckoTimezoneAddonUi {
                     @Override public void value(Object data){
                         thread.quitSafely();busy.set(false);
                         a.runOnUiThread(()->{
+                            if(a.isDestroyed()||a.isFinishing())return;
                             Object found=null;
                             if(data instanceof List)for(Object ext:(List<?>)data){
                                 try{
@@ -368,9 +376,15 @@ final class GeckoTimezoneAddonUi {
                                     }
                                 }catch(Exception ignored){}
                             }
-                            if(found==null){message(a,fox?"当前 GeckoRuntime 未安装 FoxyProxy":"当前 GeckoRuntime 未安装 Timezone Guard");return;}
+                            if(found==null){
+                                if(fox&&quick!=0&&data instanceof List){
+                                    showFox(a);return;
+                                }
+                                message(a,fox?"当前 GeckoRuntime 未安装 FoxyProxy 或无法读取扩展":"当前 GeckoRuntime 未安装 Timezone Guard");return;
+                            }
                             final Object addon=found;
                             if(fox){
+                                if(quick!=0){openFoxPage(a,addon,quick==1);return;}
                                 Boolean allowed=privatePermission(addon,true);
                                 new AlertDialog.Builder(a).setTitle("已安装：FoxyProxy Standard · 全局共享")
                                     .setItems(new String[]{"编辑代理列表（共享运行时）","选择全局代理模式（非临时标签）",

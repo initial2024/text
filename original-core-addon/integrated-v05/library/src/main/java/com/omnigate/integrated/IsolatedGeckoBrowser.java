@@ -460,6 +460,12 @@ final class IsolatedGeckoBrowser {
             nativeHeader.addView(extensionEntry,
                 new LinearLayout.LayoutParams(dp(host,92),dp(host,44)));
         }
+        Button foxShortcut=button("🦊");
+        foxShortcut.setContentDescription("FoxyProxy 全局代理：点击切换模式，长按编辑代理列表");
+        foxShortcut.setMinWidth(0);foxShortcut.setMinimumWidth(0);foxShortcut.setPadding(0,0,0,0);
+        foxShortcut.setOnClickListener(v->GeckoTimezoneAddonUi.quickFox(host,false));
+        foxShortcut.setOnLongClickListener(v->{GeckoTimezoneAddonUi.quickFox(host,true);return true;});
+        nativeHeader.addView(foxShortcut,new LinearLayout.LayoutParams(dp(host,44),dp(host,44)));
         root.addView(nativeHeader);
         if(!guestWindow){
             TextView clockLabel=new TextView(host);
@@ -826,10 +832,12 @@ final class IsolatedGeckoBrowser {
         menu.getMenu().add(0,11,9,"网站实际时区检测（会离开当前网页）");
         menu.getMenu().add(0,12,10,"生成新密码（注册时使用）");
         menu.getMenu().add(0,13,11,"填入此空间保存的密码");
+        menu.getMenu().add(0,14,12,"🦊 FoxyProxy · 快速切换代理");
         menu.setOnMenuItemClickListener(item->{
             switch(item.getItemId()){
                 case 12:generateForPage();return true;
                 case 13:fillSavedForPage();return true;
+                case 14:GeckoTimezoneAddonUi.quickFox(host,false);return true;
                 case 1:showPicker(host);return true;
                 case 2:
                     if(selected>=0)AccountQuickSettings.show(host,provider,selected);
@@ -959,10 +967,12 @@ final class IsolatedGeckoBrowser {
         if(guestWindow)menu.getMenu().add(0,9,8,"临时访客 · 扩展权限");
         menu.getMenu().add(0,12,9,"生成新密码（注册时使用）");
         if(!guestWindow)menu.getMenu().add(0,13,10,"填入此空间保存的密码");
+        menu.getMenu().add(0,14,11,"🦊 FoxyProxy · 快速切换代理");
         menu.setOnMenuItemClickListener(item->{
             switch(item.getItemId()){
                 case 12:generateForPage();return true;
                 case 13:fillSavedForPage();return true;
+                case 14:GeckoTimezoneAddonUi.quickFox(host,false);return true;
                 case 1:showAddressDialog();return true;
                 case 2:callSession("goBack");return true;
                 case 3:callSession("reload");return true;

@@ -927,7 +927,16 @@ public final class ClaudeFloatingOverlay {
         menu.getMenu().add(0,112,112,"当前账号 · 独立显示时区");
         menu.getMenu().add(0,113,113,"网站实际时区检测（会离开当前网页）");
         menu.getMenu().add(0,114,114,"当前账号 · 独立密码中心");
+        menu.getMenu().add(0,115,115,"🦊 FoxyProxy · 快速切换代理");
         menu.setOnMenuItemClickListener(item->{
+            if(item.getItemId()==115){
+                Activity host=handoffActivity==null?null:handoffActivity.get();
+                if(host!=null&&!host.isFinishing()&&!host.isDestroyed()){
+                    setMinimized(true);
+                    GeckoTimezoneAddonUi.quickFox(host,false);
+                }else if(app!=null)Toast.makeText(app,"请从主界面打开 FoxyProxy 快捷设置",Toast.LENGTH_SHORT).show();
+                return true;
+            }
             if(item.getItemId()==114){
                 Activity host=handoffActivity==null?null:handoffActivity.get();
                 if(host!=null&&!host.isFinishing()&&!host.isDestroyed()&&selected>=0){
