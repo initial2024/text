@@ -32,6 +32,21 @@ final class FoxyProxyDiagnostics {
         }catch(Exception unavailable){}
         return "网页请求失败，具体原因尚未确定";
     }
+    // Notify WebExtensions of the actual foreground tab. This is different
+    // from GeckoSession.setActive(), which controls content lifecycle.
+    static void tabActive(Object session,boolean active){
+        if(session==null)return;
+        try{
+            if(!Boolean.TRUE.equals(session.getClass().getMethod("isOpen").invoke(session)))return;
+            Object runtime=GeckoTimezoneAddonUi.originalRuntime();
+            Object controller=runtime.getClass().getMethod("getWebExtensionController").invoke(runtime);
+            controller.getClass().getMethod("setTabActive",
+                Class.forName("org.mozilla.geckoview.GeckoSession"),boolean.class)
+                .invoke(controller,session,active);
+        }catch(Exception unsupported){
+            android.util.Log.w("OmniPawsFox","native_tab_activation_unavailable");
+        }
+    }
     static void load(Activity a,Object session,String url){
         if(a.isFinishing()||a.isDestroyed())return;
         try{session.getClass().getMethod("loadUri",String.class).invoke(session,url);}
