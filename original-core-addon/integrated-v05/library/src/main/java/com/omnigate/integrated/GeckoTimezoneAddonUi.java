@@ -340,7 +340,11 @@ final class GeckoTimezoneAddonUi {
     // manager without creating, selecting or persisting an account.
     static void showGuestPermissions(Activity a){
         if(a==null||a.isFinishing()||a.isDestroyed())return;
-        listAndManage(a);
+        new AlertDialog.Builder(a).setTitle("临时空间 · 扩展权限")
+            .setMessage("普通账号与临时空间使用同一已安装扩展；隐私浏览访问须单独授权。")
+            .setItems(new String[]{"Timezone Guard","FoxyProxy Standard"},
+                (d,i)->{if(i==0)listAndManage(a);else listAndManage(a,true);})
+            .setNegativeButton("取消",null).show();
     }
 
     private static void listAndManage(Activity a){listAndManage(a,false);}
@@ -367,9 +371,20 @@ final class GeckoTimezoneAddonUi {
                             if(found==null){message(a,fox?"当前 GeckoRuntime 未安装 FoxyProxy":"当前 GeckoRuntime 未安装 Timezone Guard");return;}
                             final Object addon=found;
                             if(fox){
-                                new AlertDialog.Builder(a).setTitle("已安装：FoxyProxy Standard")
-                                    .setItems(new String[]{"打开代理设置（共享运行时）","打开代理模式菜单","卸载 FoxyProxy"},
-                                        (d,i)->{if(i==0)openFoxOptions(a,addon);else if(i==1)openFoxPage(a,addon,true);else confirmUninstall(a,addon,true);})
+                                Boolean allowed=privatePermission(addon,true);
+                                new AlertDialog.Builder(a).setTitle("已安装：FoxyProxy Standard · 全局共享")
+                                    .setItems(new String[]{"打开代理设置（共享运行时）","打开代理模式菜单",
+                                        allowed==null?"临时空间权限：无法核验":
+                                            allowed?"撤销临时空间访问（已允许）":"允许临时空间访问（当前关闭）",
+                                        "卸载 FoxyProxy"},
+                                        (d,i)->{
+                                            if(i==0)openFoxOptions(a,addon);
+                                            else if(i==1)openFoxPage(a,addon,true);
+                                            else if(i==2){
+                                                if(allowed==null)message(a,"无法核验权限，未修改");
+                                                else confirmPrivatePermission(a,addon,!allowed,true);
+                                            }else confirmUninstall(a,addon,true);
+                                        })
                                     .setNegativeButton("关闭",null).show();
                                 return;
                             }
@@ -403,20 +418,24 @@ final class GeckoTimezoneAddonUi {
         });
     }
     // Do not change the default install prompt or grant private access silently.
-    private static Boolean privatePermission(Object addon){
+    private static Boolean privatePermission(Object addon){return privatePermission(addon,false);}
+    private static Boolean privatePermission(Object addon,boolean fox){
         try{
-            if(!ADDON_ID.equals(addon.getClass().getField("id").get(addon)))return null;
+            if(!(fox?FOX_ID:ADDON_ID).equals(addon.getClass().getField("id").get(addon)))return null;
             Object metadata=addon.getClass().getField("metaData").get(addon);
             return metadata.getClass().getField("allowedInPrivateBrowsing").getBoolean(metadata);
         }catch(Exception unsupported){return null;}
     }
     private static void confirmPrivatePermission(Activity a,Object addon,boolean allow){
+        confirmPrivatePermission(a,addon,allow,false);
+    }
+    private static void confirmPrivatePermission(Activity a,Object addon,boolean allow,boolean fox){
         if(a.isFinishing()||a.isDestroyed())return;
         new AlertDialog.Builder(a)
-            .setTitle(allow?"允许 Timezone Guard 访问临时空间？":"撤销临时空间访问权限？")
+            .setTitle(allow?(fox?"允许 FoxyProxy 访问临时空间？":"允许 Timezone Guard 访问临时空间？"):"撤销临时空间访问权限？")
             .setMessage(allow
                 ?"该第三方扩展可能读取或修改私密网页内容，包括登录页面；扩展自己的设置可能跨普通与临时空间保留。仅在你同意后授权。不关闭 Gecko 私密模式，不合并或复制账号 Cookie。"
-                :"仅撤销此扩展的私密网页访问；普通空间设置不变。")
+                :"仅撤销此扩展的私密网页访问。FoxyProxy 的全局代理功能可能需要此权限，撤销后请检查实际网络行为。")
             .setNegativeButton("取消",null)
             .setPositiveButton(allow?"允许":"撤销",(d,w)->{
                 if(!busy.compareAndSet(false,true)){message(a,"已有扩展操作进行中");return;}
@@ -426,14 +445,14 @@ final class GeckoTimezoneAddonUi {
                     try{
                         Object ct=controller(originalRuntime());
                         Class<?> wc=Class.forName("org.mozilla.geckoview.WebExtension");
-                        if(privatePermission(addon)==null)
+                        if(privatePermission(addon,fox)==null)
                             throw new IllegalStateException("unknown_private_permission");
                         Object pending=ct.getClass()
                             .getMethod("setAllowedInPrivateBrowsing",wc,boolean.class)
                             .invoke(ct,addon,allow);
                         observe(pending,new Delivered(){
                             @Override public void value(Object updated){
-                                Boolean observed=privatePermission(updated);
+                                Boolean observed=privatePermission(updated,fox);
                                 thread.quitSafely();busy.set(false);
                                 a.runOnUiThread(()->message(a,
                                     Boolean.valueOf(allow).equals(observed)
