@@ -344,11 +344,14 @@ public final class CompatSettingsActivity extends Activity {
             Class<?> gss=Class.forName("org.mozilla.geckoview.GeckoSessionSettings");
             Class<?> gr=Class.forName("org.mozilla.geckoview.GeckoRuntime");
             Object session=gs.getConstructor(gss).newInstance(settings);
+            // Register ownership before any operation that may throw.
+            timezoneAddonSession=session;
             timezoneAddonChoiceDialog=new java.util.concurrent.atomic.AtomicReference<>();
             GeckoAddonChoicePrompts.install(this,session,timezoneAddonChoiceDialog);
             gs.getMethod("open",gr).invoke(session,runtime);
             Class<?> gv=Class.forName("org.mozilla.geckoview.GeckoView");
             Object gecko=gv.getConstructor(Context.class).newInstance(this);
+            timezoneAddonView=gecko;
             gv.getMethod("setSession",gs).invoke(gecko,session);
             View browser=(View)gecko;
             browser.setFocusable(true);
@@ -381,6 +384,7 @@ public final class CompatSettingsActivity extends Activity {
             setContentView(page);
 
             Object input=gs.getMethod("getTextInput").invoke(session);
+            timezoneAddonTextInput=input;
             Class<?> delegate=Class.forName(
                 "org.mozilla.geckoview.GeckoSession$TextInputDelegate");
             // Explicit null restores GeckoView's built-in IMM forwarding.
@@ -389,9 +393,6 @@ public final class CompatSettingsActivity extends Activity {
             input.getClass().getMethod("setView",View.class).invoke(input,browser);
             try{gs.getMethod("setActive",boolean.class).invoke(session,true);}
             catch(ReflectiveOperationException ignored){}
-            timezoneAddonSession=session;
-            timezoneAddonView=gecko;
-            timezoneAddonTextInput=input;
             browser.post(()->{
                 if(browser.isAttachedToWindow()&&browser.hasWindowFocus()){
                     browser.requestFocus();
