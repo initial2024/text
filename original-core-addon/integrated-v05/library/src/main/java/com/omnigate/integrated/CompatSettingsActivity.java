@@ -316,7 +316,7 @@ public final class CompatSettingsActivity extends Activity {
         String url=launch==null?null:launch.getStringExtra(EXTRA_TIMEZONE_ADDON_URL);
         if(url==null)return false;
         timezoneAddonMode=true;
-        final boolean foxOptions=url.matches("moz-extension://[a-fA-F0-9-]{36}/content/options[.]html");
+        final boolean foxOptions=url.matches("moz-extension://[a-fA-F0-9-]{36}/content/(options|popup)[.]html");
         if(!foxOptions&&(!url.startsWith("moz-extension://")||
             !url.endsWith("/frontend/popup.html"))){
             Toast.makeText(this,"插件设置地址无效",Toast.LENGTH_LONG).show();
