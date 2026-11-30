@@ -418,6 +418,7 @@ final class IsolatedGeckoBrowser {
         dialog=new Dialog(host,android.R.style.Theme_Material_NoActionBar){
             @Override public void onWindowFocusChanged(boolean focused){
                 super.onWindowFocusChanged(focused);
+                if(focused&&session!=null)FoxyProxyDiagnostics.tabActive(session,true);
                 if(focused && fullscreenMode){
                     Window window=getWindow();
                     if(window!=null)window.getDecorView().post(()->{
@@ -1723,6 +1724,7 @@ final class IsolatedGeckoBrowser {
                         " · Gecko 内容进程终止；请手动点“主页”重建此账号网页。"+
                         " Cookie 和账号空间 ID 未清理，未自动重发请求");
                 });
+            FoxyProxyDiagnostics.tabActive(created,true);
             navigateTo(AccountBrowserSlots.home(provider));
             if(!guestWindow)AccountBrowserStore.select(host,provider,index);
             selected=guestWindow?-1:index;
@@ -1752,6 +1754,7 @@ final class IsolatedGeckoBrowser {
     }
     private void releaseSession(){
         Object prior=session,view=geckoView;
+        FoxyProxyDiagnostics.tabActive(prior,false);
         pageProgress.clear();
         GeckoBrowserTransfers.cancelSession(host,prior);
         GeckoBrowserDownloads.cancelSession(prior);
