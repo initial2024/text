@@ -466,6 +466,9 @@ public final class CompatSettingsActivity extends Activity {
             "不会切换原版 8787 模型执行账号",12,0xFF637086,false),8);
         Button addonEntry=button(page,"浏览器扩展 / 权限",false);
         addonEntry.setOnClickListener(v->GeckoTimezoneAddonUi.showCatalog(this));
+        Button foxEntry=button(page,"🦊 FoxyProxy 快捷设置",false);
+        foxEntry.setOnClickListener(v->GeckoTimezoneAddonUi.quickFox(this,false));
+        foxEntry.setOnLongClickListener(v->{GeckoTimezoneAddonUi.quickFox(this,true);return true;});
         Button advancedEntry=button(page,"高级 API 与网关 ▸",false);
         LinearLayout gatewaySection=vertical();
         margin(page,gatewaySection,8);
