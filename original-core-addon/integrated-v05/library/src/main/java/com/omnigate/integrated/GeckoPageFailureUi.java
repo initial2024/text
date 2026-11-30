@@ -40,7 +40,7 @@ final class GeckoPageFailureUi {
                         "不需要注销账号、清理 Cookie 或反复刷新。";
             }
         }catch(Throwable ignored){}
-        return "网页请求未完成；此错误代码尚不能确定具体原因。";
+        return FoxyProxyDiagnostics.explanation(failure)+"；未自动关闭代理、重试或绕过证书验证。";
     }
     static String pageUri(String provider,Object failure){
         String title=AccountBrowserSlots.supported(provider)
