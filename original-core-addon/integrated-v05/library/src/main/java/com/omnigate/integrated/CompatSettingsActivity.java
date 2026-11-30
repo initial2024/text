@@ -316,8 +316,9 @@ public final class CompatSettingsActivity extends Activity {
         String url=launch==null?null:launch.getStringExtra(EXTRA_TIMEZONE_ADDON_URL);
         if(url==null)return false;
         timezoneAddonMode=true;
-        if(!url.startsWith("moz-extension://")||
-            !url.endsWith("/frontend/popup.html")){
+        final boolean foxOptions=url.matches("moz-extension://[a-fA-F0-9-]{36}/content/options[.]html");
+        if(!foxOptions&&(!url.startsWith("moz-extension://")||
+            !url.endsWith("/frontend/popup.html"))){
             Toast.makeText(this,"插件设置地址无效",Toast.LENGTH_LONG).show();
             finish();
             return true;
@@ -360,14 +361,18 @@ public final class CompatSettingsActivity extends Activity {
             bar.setGravity(Gravity.CENTER_VERTICAL);
             int pad=dp(12);
             bar.setPadding(pad,pad,pad,pad);
-            TextView title=text("Timezone Guard · 网页时区设置",17,0xFFCDD6F4,true);
+            if(foxOptions){
+                getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                GeckoVaultFormHint.disableSystemAutofill(browser);
+            }
+            TextView title=text(foxOptions?"FoxyProxy · 共享代理设置":"Timezone Guard · 网页时区设置",17,0xFFCDD6F4,true);
             bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
             Button done=new Button(this);
             done.setAllCaps(false);done.setText("完成");
             done.setOnClickListener(v->finish());
             bar.addView(done,new LinearLayout.LayoutParams(-2,-2));
             page.addView(bar);
-            TextView note=text("输入框由 GeckoView 原生 InputConnection 直接连接系统键盘；"+
+            TextView note=text(foxOptions?"代理配置可能影响全部普通 Gecko 网页；仅使用可信代理，不执行清理浏览数据。":"输入框由 GeckoView 原生 InputConnection 直接连接系统键盘；"+
                 "选择时区后点 Save & Apply。建议保持 Spoof HTTP Headers 关闭。",
                 12,0xFFA6ADC8,false);
             note.setPadding(pad,0,pad,pad);
@@ -444,7 +449,7 @@ public final class CompatSettingsActivity extends Activity {
         margin(page,text("DeepSeek / GLM / ChatGPT / Grok / Claude｜网页登录独立存储；"+
             "不会切换原版 8787 模型执行账号",12,0xFF637086,false),8);
         Button addonEntry=button(page,"浏览器扩展 / 权限",false);
-        addonEntry.setOnClickListener(v->GeckoTimezoneAddonUi.show(this));
+        addonEntry.setOnClickListener(v->GeckoTimezoneAddonUi.showCatalog(this));
         Button advancedEntry=button(page,"高级 API 与网关 ▸",false);
         LinearLayout gatewaySection=vertical();
         margin(page,gatewaySection,8);
