@@ -16,7 +16,7 @@ assert 'confirmPrivatePermission(a,addon,!allowed)' in addon
 toggle=addon.split("private static void confirmPrivatePermission",1)[1].split("private static void confirmUninstall",1)[0]
 assert '.setNegativeButton("取消",null)' in toggle
 assert '.setPositiveButton(allow?"允许":"撤销"' in toggle
-assert 'ADDON_ID.equals' in addon.split("private static Boolean privatePermission",1)[1].split("private static void confirmPrivatePermission",1)[0]
+assert '(fox?FOX_ID:ADDON_ID).equals' in addon.split("private static Boolean privatePermission",1)[1].split("private static void confirmPrivatePermission",1)[0]
 assert 'usePrivateMode",boolean.class).invoke(builder,true)' in page
 assert 'guestWindow?AccountBrowserSlots.newContextId()' in page
 assert 'clearDataForSessionContext",String.class' in page
@@ -75,7 +75,7 @@ settings=(src/"CompatSettingsActivity.java").read_text()
 bridge=(src/"OriginalCoreBridge.java").read_text()
 assert 'gatewaySection.setVisibility(View.GONE)' in settings
 assert 'panel(gatewaySection, "本地 API 服务"' in settings
-assert 'GeckoTimezoneAddonUi.show(this)' in home
+assert 'GeckoTimezoneAddonUi.showCatalog(this)' in home
 assert 'if(!GatewayApp.autoStartEnabled())' in bridge.split('private static void startNativeOnResumedOwner',1)[1]
 assert 'if(!GatewayApp.autoStartEnabled())' in bridge.split('private static void completeMainOwnerHandoff',1)[1]
 print('OGBROWSER12_COMPACT_SETTINGS_AND_DEFERRED_START_GATE_SOURCE=PASS')

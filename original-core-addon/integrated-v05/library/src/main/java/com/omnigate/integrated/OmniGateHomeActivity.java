@@ -137,7 +137,7 @@ public final class OmniGateHomeActivity extends Activity {
             ()->IsolatedGeckoBrowser.showPicker(this));
         pair(browser,"账号管理",()->AccountManagerUi.show(this),
             "系统隔离",()->AndroidProfileSafetyCenter.show(this));
-        pair(browser,"浏览器扩展",()->GeckoTimezoneAddonUi.show(this),
+        pair(browser,"浏览器扩展",()->GeckoTimezoneAddonUi.showCatalog(this),
             "更多设置",()->startActivity(new Intent(this,CompatSettingsActivity.class)));
         button(browser,"独立密码管理中心",false,()->LocalPasswordCenter.launch(this,null,-1));
         LinearLayout mode=card(page);

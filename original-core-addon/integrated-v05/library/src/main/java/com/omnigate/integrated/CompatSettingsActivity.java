@@ -96,6 +96,19 @@ public final class CompatSettingsActivity extends Activity {
 
     private TextView serviceState, healthState, uploadState, replyState, publicStatus;
     private boolean timezoneAddonMode;
+
+    // Dedicated settings context only. Never use a provider/account/guest context ID.
+    // Persist before opening the session; failed writes must not silently create ephemeral choices.
+    private synchronized String sharedFoxSettingsContext(){
+        android.content.SharedPreferences p=getApplicationContext()
+            .getSharedPreferences("og_fox_settings_context_v1",Context.MODE_PRIVATE);
+        String id=p.getString("context_id",null);
+        if(AccountBrowserSlots.validContextId(id))return id;
+        id=AccountBrowserSlots.newContextId();
+        if(!p.edit().putString("context_id",id).commit())
+            throw new IllegalStateException("FOX_SETTINGS_CONTEXT_WRITE_FAILED");
+        return id;
+    }
     private Object timezoneAddonSession, timezoneAddonView, timezoneAddonTextInput;
     private java.util.concurrent.atomic.AtomicReference<android.app.AlertDialog>
         timezoneAddonChoiceDialog;
@@ -316,8 +329,9 @@ public final class CompatSettingsActivity extends Activity {
         String url=launch==null?null:launch.getStringExtra(EXTRA_TIMEZONE_ADDON_URL);
         if(url==null)return false;
         timezoneAddonMode=true;
-        if(!url.startsWith("moz-extension://")||
-            !url.endsWith("/frontend/popup.html")){
+        final boolean foxOptions=url.matches("moz-extension://[a-fA-F0-9-]{36}/content/(options|popup)[.]html");
+        if(!foxOptions&&(!url.startsWith("moz-extension://")||
+            !url.endsWith("/frontend/popup.html"))){
             Toast.makeText(this,"插件设置地址无效",Toast.LENGTH_LONG).show();
             finish();
             return true;
@@ -335,7 +349,7 @@ public final class CompatSettingsActivity extends Activity {
             Class<?> b=Class.forName("org.mozilla.geckoview.GeckoSessionSettings$Builder");
             Object builder=b.getConstructor().newInstance();
             b.getMethod("contextId",String.class).invoke(builder,
-                AccountBrowserSlots.newContextId());
+                foxOptions?sharedFoxSettingsContext():AccountBrowserSlots.newContextId());
             b.getMethod("userAgentMode",int.class).invoke(builder,0);
             b.getMethod("viewportMode",int.class).invoke(builder,0);
             Object settings=b.getMethod("build").invoke(builder);
@@ -343,11 +357,14 @@ public final class CompatSettingsActivity extends Activity {
             Class<?> gss=Class.forName("org.mozilla.geckoview.GeckoSessionSettings");
             Class<?> gr=Class.forName("org.mozilla.geckoview.GeckoRuntime");
             Object session=gs.getConstructor(gss).newInstance(settings);
+            // Register ownership before any operation that may throw.
+            timezoneAddonSession=session;
             timezoneAddonChoiceDialog=new java.util.concurrent.atomic.AtomicReference<>();
-            GeckoAddonChoicePrompts.install(this,session,timezoneAddonChoiceDialog);
+            GeckoAddonChoicePrompts.install(this,session,timezoneAddonChoiceDialog,foxOptions);
             gs.getMethod("open",gr).invoke(session,runtime);
             Class<?> gv=Class.forName("org.mozilla.geckoview.GeckoView");
             Object gecko=gv.getConstructor(Context.class).newInstance(this);
+            timezoneAddonView=gecko;
             gv.getMethod("setSession",gs).invoke(gecko,session);
             View browser=(View)gecko;
             browser.setFocusable(true);
@@ -360,14 +377,20 @@ public final class CompatSettingsActivity extends Activity {
             bar.setGravity(Gravity.CENTER_VERTICAL);
             int pad=dp(12);
             bar.setPadding(pad,pad,pad,pad);
-            TextView title=text("Timezone Guard · 网页时区设置",17,0xFFCDD6F4,true);
+            if(foxOptions){
+                getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                GeckoVaultFormHint.disableSystemAutofill(browser);
+            }
+            TextView title=text(foxOptions?(url.endsWith("/popup.html")?"FoxyProxy · 全局代理模式":"FoxyProxy · 共享代理设置"):"Timezone Guard · 网页时区设置",17,0xFFCDD6F4,true);
             bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
             Button done=new Button(this);
             done.setAllCaps(false);done.setText("完成");
             done.setOnClickListener(v->finish());
             bar.addView(done,new LinearLayout.LayoutParams(-2,-2));
             page.addView(bar);
-            TextView note=text("输入框由 GeckoView 原生 InputConnection 直接连接系统键盘；"+
+            TextView note=text(foxOptions?(url.endsWith("/popup.html")?
+                "请选择上方代理单选项作为全局模式；更多中的 Tab Proxy 仅用于当前标签，不会跨重启保留。选择后重新打开此页核对选中项。":
+                "编辑代理列表后请使用插件自己的 Save 保存；要长期使用某个代理，请返回全局代理模式菜单选择。仅使用可信代理。"):"输入框由 GeckoView 原生 InputConnection 直接连接系统键盘；"+
                 "选择时区后点 Save & Apply。建议保持 Spoof HTTP Headers 关闭。",
                 12,0xFFA6ADC8,false);
             note.setPadding(pad,0,pad,pad);
@@ -376,6 +399,7 @@ public final class CompatSettingsActivity extends Activity {
             setContentView(page);
 
             Object input=gs.getMethod("getTextInput").invoke(session);
+            timezoneAddonTextInput=input;
             Class<?> delegate=Class.forName(
                 "org.mozilla.geckoview.GeckoSession$TextInputDelegate");
             // Explicit null restores GeckoView's built-in IMM forwarding.
@@ -384,9 +408,6 @@ public final class CompatSettingsActivity extends Activity {
             input.getClass().getMethod("setView",View.class).invoke(input,browser);
             try{gs.getMethod("setActive",boolean.class).invoke(session,true);}
             catch(ReflectiveOperationException ignored){}
-            timezoneAddonSession=session;
-            timezoneAddonView=gecko;
-            timezoneAddonTextInput=input;
             browser.post(()->{
                 if(browser.isAttachedToWindow()&&browser.hasWindowFocus()){
                     browser.requestFocus();
@@ -444,7 +465,7 @@ public final class CompatSettingsActivity extends Activity {
         margin(page,text("DeepSeek / GLM / ChatGPT / Grok / Claude｜网页登录独立存储；"+
             "不会切换原版 8787 模型执行账号",12,0xFF637086,false),8);
         Button addonEntry=button(page,"浏览器扩展 / 权限",false);
-        addonEntry.setOnClickListener(v->GeckoTimezoneAddonUi.show(this));
+        addonEntry.setOnClickListener(v->GeckoTimezoneAddonUi.showCatalog(this));
         Button advancedEntry=button(page,"高级 API 与网关 ▸",false);
         LinearLayout gatewaySection=vertical();
         margin(page,gatewaySection,8);
