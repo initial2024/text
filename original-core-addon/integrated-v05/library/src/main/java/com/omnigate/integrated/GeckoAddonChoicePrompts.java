@@ -33,7 +33,8 @@ final class GeckoAddonChoicePrompts {
     private static final class ChoiceRow {
         final String id;
         final String label;
-        ChoiceRow(String id,String label){this.id=id;this.label=label;}
+        final boolean selected;
+        ChoiceRow(String id,String label,boolean selected){this.id=id;this.label=label;this.selected=selected;}
     }
 
     private static void flatten(Object[] values,String parent,
@@ -52,7 +53,8 @@ final class GeckoAddonChoicePrompts {
                 flatten((Object[])children,readable,target,depth+1);
             }else if(!disabled&&id!=null&&!id.isEmpty()&&
                     label!=null&&!label.trim().isEmpty()){
-                target.add(new ChoiceRow(id,readable));
+                boolean selected=c.getField("selected").getBoolean(v);
+                target.add(new ChoiceRow(id,readable,selected));
             }
         }
     }
@@ -77,7 +79,7 @@ final class GeckoAddonChoicePrompts {
     }
 
     static void install(Activity a,Object session,
-            AtomicReference<AlertDialog> currentPicker)throws Exception{
+            AtomicReference<AlertDialog> currentPicker,boolean foxOptions)throws Exception{
         Class<?> iface=Class.forName("org.mozilla.geckoview.GeckoSession$PromptDelegate");
         Object delegate=Proxy.newProxyInstance(iface.getClassLoader(),new Class<?>[]{iface},
             (proxy,method,args)->{
@@ -114,14 +116,14 @@ final class GeckoAddonChoicePrompts {
                     int dp=Math.round(12*a.getResources().getDisplayMetrics().density);
                     root.setPadding(dp,dp,dp,dp);
                     TextView info=new TextView(a);
-                    info.setText("支持输入英文地名搜索，例如 New_York、Tokyo、London。选择后请回到插件页面点 Save & Apply。");
+                    info.setText(foxOptions?"当前已选项带有 ✓ 标记。选择后由插件处理；全局代理请使用模式菜单上方的单选项。":"支持输入英文地名搜索，例如 New_York、Tokyo、London。选择后请回到插件页面点 Save & Apply。");
                     root.addView(info);
                     EditText filter=new EditText(a);
                     filter.setSingleLine(true);
                     filter.setFocusable(true);
                     filter.setFocusableInTouchMode(true);
                     filter.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-                    filter.setHint("搜索时区 / Timezone");
+                    filter.setHint(foxOptions?"搜索代理选项":"搜索时区 / Timezone");
                     root.addView(filter);
                     ListView list=new ListView(a);
                     root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
@@ -137,7 +139,7 @@ final class GeckoAddonChoicePrompts {
                         for(ChoiceRow row:choices){
                             if(q.isEmpty()||row.label.toLowerCase(Locale.ROOT)
                                 .replace(' ','_').contains(q)){
-                                shown.add(row);names.add(row.label);
+                                shown.add(row);names.add((row.selected?"✓  ":"")+row.label);
                             }
                         }
                         adapter.notifyDataSetChanged();
@@ -150,7 +152,7 @@ final class GeckoAddonChoicePrompts {
                         @Override public void afterTextChanged(Editable e){}
                     });
                     AlertDialog picker=new AlertDialog.Builder(a)
-                        .setTitle("选择网页时区")
+                        .setTitle(foxOptions?"选择代理选项":"选择网页时区")
                         .setView(root)
                         .setNegativeButton("取消",(d,w)->settle(finished,result,prompt,null))
                         .create();
@@ -192,6 +194,7 @@ final class GeckoAddonChoicePrompts {
                     });
                     picker.show();
                     refresh.run();
+                    for(int i=0;i<shown.size();i++)if(shown.get(i).selected){list.setSelection(i);break;}
                 }catch(Exception failed){
                     settle(finished,result,prompt,null);
                 }

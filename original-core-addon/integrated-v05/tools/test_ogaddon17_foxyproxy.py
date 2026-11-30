@@ -31,6 +31,18 @@ for source in (page,overlay):
     assert 'GeckoRuntime.create(' not in source
 for forbidden in ('clearData(', 'getCookies(', 'setProxyOverride(', 'GeckoRuntime.create(', 'remoteDebuggingEnabled('):
     assert forbidden not in addon
+picker=(p/"GeckoAddonChoicePrompts.java").read_text()
+assert 'getSharedPreferences("og_fox_settings_context_v1",Context.MODE_PRIVATE)' in settings
+assert 'if(AccountBrowserSlots.validContextId(id))return id;' in settings
+assert 'putString("context_id",id).commit()' in settings
+assert 'foxOptions?sharedFoxSettingsContext():AccountBrowserSlots.newContextId()' in settings
+assert 'GeckoAddonChoicePrompts.install(this,session,timezoneAddonChoiceDialog,foxOptions)' in settings
+assert 'c.getField("selected").getBoolean(v)' in picker
+assert 'row.selected?"✓  ":""' in picker
+assert 'list.setSelection(i)' in picker
+assert 'Tab Proxy 仅用于当前标签' in settings
+assert '选择全局代理模式（非临时标签）' in addon
+print("OGADDON17_SETTINGS_CONTEXT_AND_SELECTED_STATE_SOURCE=PASS")
 print("OGADDON17_SINGLE_RUNTIME_AND_CONSENT_SOURCE=PASS")
 print("OGADDON17_GUEST_PERMISSION_SOURCE=PASS")
 print("OGADDON17_SIGNED_INSTALL_PROXY_AND_RESTART_E2E=NOT_TESTED")

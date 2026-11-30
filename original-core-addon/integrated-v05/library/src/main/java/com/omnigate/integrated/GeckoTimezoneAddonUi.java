@@ -373,7 +373,7 @@ final class GeckoTimezoneAddonUi {
                             if(fox){
                                 Boolean allowed=privatePermission(addon,true);
                                 new AlertDialog.Builder(a).setTitle("已安装：FoxyProxy Standard · 全局共享")
-                                    .setItems(new String[]{"打开代理设置（共享运行时）","打开代理模式菜单",
+                                    .setItems(new String[]{"编辑代理列表（共享运行时）","选择全局代理模式（非临时标签）",
                                         allowed==null?"临时空间权限：无法核验":
                                             allowed?"撤销临时空间访问（已允许）":"允许临时空间访问（当前关闭）",
                                         "卸载 FoxyProxy"},
