@@ -16,7 +16,7 @@ assert 'confirmPrivatePermission(a,addon,!allowed)' in addon
 toggle=addon.split("private static void confirmPrivatePermission",1)[1].split("private static void confirmUninstall",1)[0]
 assert '.setNegativeButton("取消",null)' in toggle
 assert '.setPositiveButton(allow?"允许":"撤销"' in toggle
-assert 'ADDON_ID.equals' in addon.split("private static Boolean privatePermission",1)[1].split("private static void confirmPrivatePermission",1)[0]
+assert '(fox?FOX_ID:ADDON_ID).equals' in addon.split("private static Boolean privatePermission",1)[1].split("private static void confirmPrivatePermission",1)[0]
 assert 'usePrivateMode",boolean.class).invoke(builder,true)' in page
 assert 'guestWindow?AccountBrowserSlots.newContextId()' in page
 assert 'clearDataForSessionContext",String.class' in page
