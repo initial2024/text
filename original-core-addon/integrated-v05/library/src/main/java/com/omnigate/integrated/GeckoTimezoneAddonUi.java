@@ -58,8 +58,42 @@ final class GeckoTimezoneAddonUi {
             .setPositiveButton("操作选项",(d,w)->new AlertDialog.Builder(a)
                 .setTitle("FoxyProxy Standard")
                 .setItems(new String[]{"安装官方签名扩展","查看安装状态 / 打开设置 / 卸载"},
-                    (x,i)->{if(i==0)offerFoxInstall(a);else listAndManage(a,true);})
+                    (x,i)->{if(i==0)checkFoxBeforeInstall(a);else listAndManage(a,true);})
                 .setNegativeButton("取消",null).show()).show();
+    }
+    private static void checkFoxBeforeInstall(Activity a){
+        if(!busy.compareAndSet(false,true)){message(a,"已有扩展操作进行中");return;}
+        HandlerThread thread=new HandlerThread("OGFOX-existing");thread.start();
+        new Handler(thread.getLooper()).post(()->{
+            try{
+                Object ct=controller(originalRuntime());
+                observe(ct.getClass().getMethod("list").invoke(ct),new Delivered(){
+                    public void value(Object data){
+                        thread.quitSafely();busy.set(false);
+                        a.runOnUiThread(()->{
+                            if(a.isFinishing()||a.isDestroyed())return;
+                            if(!(data instanceof List)){message(a,"无法核验已安装扩展");return;}
+                            try{
+                                for(Object ext:(List<?>)data){
+                                    if(FOX_ID.equals(ext.getClass().getField("id").get(ext))){
+                                        message(a,"已安装唯一 FoxyProxy；沿用已有设置");
+                                        listAndManage(a,true);return;
+                                    }
+                                }
+                                offerFoxInstall(a);
+                            }catch(Exception invalid){message(a,"无法核验扩展列表");}
+                        });
+                    }
+                    public void error(Throwable error){
+                        thread.quitSafely();busy.set(false);
+                        a.runOnUiThread(()->message(a,"扩展查询失败；未重复安装"));
+                    }
+                });
+            }catch(Exception failure){
+                thread.quitSafely();busy.set(false);
+                a.runOnUiThread(()->message(a,"请先打开普通网页初始化 Gecko"));
+            }
+        });
     }
     private static void offerFoxInstall(Activity a){
         new AlertDialog.Builder(a).setTitle("安装 FoxyProxy Standard 9.9？")
@@ -334,8 +368,8 @@ final class GeckoTimezoneAddonUi {
                             final Object addon=found;
                             if(fox){
                                 new AlertDialog.Builder(a).setTitle("已安装：FoxyProxy Standard")
-                                    .setItems(new String[]{"打开代理设置（共享运行时）","卸载 FoxyProxy"},
-                                        (d,i)->{if(i==0)openFoxOptions(a,addon);else confirmUninstall(a,addon,true);})
+                                    .setItems(new String[]{"打开代理设置（共享运行时）","打开代理模式菜单","卸载 FoxyProxy"},
+                                        (d,i)->{if(i==0)openFoxOptions(a,addon);else if(i==1)openFoxPage(a,addon,true);else confirmUninstall(a,addon,true);})
                                     .setNegativeButton("关闭",null).show();
                                 return;
                             }
@@ -437,7 +471,7 @@ final class GeckoTimezoneAddonUi {
                         observe(p,new Delivered(){
                             @Override public void value(Object ignored){
                                 thread.quitSafely();busy.set(false);
-                                a.runOnUiThread(()->message(a,"扩展已卸载；请手动重新打开网站测试"));
+                                a.runOnUiThread(()->message(a,fox?"FoxyProxy 已卸载；请检查当前网络连接":"扩展已卸载；请手动重新打开网站测试"));
                             }
                             @Override public void error(Throwable e){
                                 thread.quitSafely();busy.set(false);
@@ -451,7 +485,8 @@ final class GeckoTimezoneAddonUi {
                 });
             }).show();
     }
-    private static void openFoxOptions(Activity a,Object addon){
+    private static void openFoxOptions(Activity a,Object addon){openFoxPage(a,addon,false);}
+    private static void openFoxPage(Activity a,Object addon,boolean popup){
         if(a==null||a.isDestroyed()||a.isFinishing())return;
         try{
             if(!FOX_ID.equals(addon.getClass().getField("id").get(addon)))
@@ -461,7 +496,7 @@ final class GeckoTimezoneAddonUi {
             if(base==null||!base.matches("moz-extension://[a-fA-F0-9-]{36}/"))
                 throw new IllegalStateException("INVALID_EXTENSION_ORIGIN");
             Intent i=new Intent(a,CompatSettingsActivity.class);
-            i.putExtra(CompatSettingsActivity.EXTRA_TIMEZONE_ADDON_URL,base+"content/options.html");
+            i.putExtra(CompatSettingsActivity.EXTRA_TIMEZONE_ADDON_URL,base+(popup?"content/popup.html":"content/options.html"));
             a.startActivity(i);
         }catch(Exception failed){message(a,"FoxyProxy 设置页无法打开；未修改账号数据");}
     }
