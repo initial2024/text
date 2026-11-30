@@ -33,8 +33,40 @@ final class GeckoTimezoneAddonUi {
     // Pinned to the exact AMO v1.7 "Download file" link, verified 2026-11-19.
     private static final String SIGNED_XPI=
         "https://addons.mozilla.org/firefox/downloads/file/5224737/timezone_guard-1.7.xpi";
+    private static final String FOX_ID="foxyproxy@eric.h.jung";
+    private static final String FOX_PAGE="https://addons.mozilla.org/en-US/firefox/addon/foxyproxy-standard/";
+    private static final String FOX_XPI="https://addons.mozilla.org/firefox/downloads/file/5198108/foxyproxy_standard-9.9.xpi";
     private static final AtomicBoolean busy=new AtomicBoolean(false);
     private GeckoTimezoneAddonUi(){}
+
+    static void showCatalog(Activity a){
+        if(a==null||a.isDestroyed()||a.isFinishing())return;
+        new AlertDialog.Builder(a).setTitle("浏览器扩展 · 自愿安装")
+            .setItems(new String[]{"Timezone Guard · 网页时区","FoxyProxy Standard · 代理管理"},
+                (d,i)->{if(i==0)show(a);else showFox(a);})
+            .setNegativeButton("关闭",null).show();
+    }
+    private static void showFox(Activity a){
+        if(a==null||a.isDestroyed()||a.isFinishing())return;
+        new AlertDialog.Builder(a).setTitle("FoxyProxy Standard 9.9 · 共享网络扩展")
+            .setMessage("Mozilla 签名的第三方扩展。此运行时由多个账号空间共用，代理配置可能影响所有普通 Gecko 网页，不承诺逐空间隔离。仅使用可信代理；不要授予额外清理网页数据权限。不会自动安装或配置代理。")
+            .setNeutralButton("官方说明",(d,w)->{
+                try{a.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(FOX_PAGE)));}
+                catch(RuntimeException ignored){message(a,"无法打开官方说明");}
+            })
+            .setNegativeButton("关闭",null)
+            .setPositiveButton("操作选项",(d,w)->new AlertDialog.Builder(a)
+                .setTitle("FoxyProxy Standard")
+                .setItems(new String[]{"安装官方签名扩展","查看安装状态 / 打开设置 / 卸载"},
+                    (x,i)->{if(i==0)offerFoxInstall(a);else listAndManage(a,true);})
+                .setNegativeButton("取消",null).show()).show();
+    }
+    private static void offerFoxInstall(Activity a){
+        new AlertDialog.Builder(a).setTitle("安装 FoxyProxy Standard 9.9？")
+            .setMessage("从 Mozilla 官方下载签名 XPI，随后单独确认实际权限。扩展具有代理控制和访问网站数据的能力；代理设置可能影响其他账号空间。安装不等于代理已经可用。")
+            .setNegativeButton("取消",null)
+            .setPositiveButton("继续到权限确认",(d,w)->install(a,true)).show();
+    }
 
     static void show(Activity a){
         if(a==null||a.isDestroyed()||a.isFinishing())return;
@@ -135,7 +167,7 @@ final class GeckoTimezoneAddonUi {
         try{pending.getClass().getMethod("complete",Object.class).invoke(pending,value);}
         catch(Exception ignored){}
     }
-    private static Object permissionDelegate(Activity a,Class<?> iface)
+    private static Object permissionDelegate(Activity a,Class<?> iface,boolean fox)
             throws Exception{
         return Proxy.newProxyInstance(iface.getClassLoader(),new Class[]{iface},
             (proxy,m,args)->{
@@ -149,14 +181,14 @@ final class GeckoTimezoneAddonUi {
                             }
                             Object extension=args[0];
                             Object id=extension.getClass().getField("id").get(extension);
-                            if(!ADDON_ID.equals(id)){
+                            if(!(fox?FOX_ID:ADDON_ID).equals(id)){
                                 complete(pending,promptResponse(false));return;
                             }
                             String perms=java.util.Arrays.toString((String[])args[1]);
                             String origins=java.util.Arrays.toString((String[])args[2]);
                             String collection=java.util.Arrays.toString((String[])args[3]);
                             new AlertDialog.Builder(a)
-                                .setTitle("确认授予 Timezone Guard 权限？")
+                                .setTitle(fox?"确认授予 FoxyProxy 权限？":"确认授予 Timezone Guard 权限？")
                                 .setMessage("来源：Mozilla Add-ons，扩展 ID 已核验。"+
                                     "\n\n权限："+perms+
                                     "\n网站访问范围："+origins+
@@ -204,7 +236,8 @@ final class GeckoTimezoneAddonUi {
             .show();
     }
 
-    private static void install(Activity a){
+    private static void install(Activity a){install(a,false);}
+    private static void install(Activity a,boolean fox){
         if(!busy.compareAndSet(false,true)){message(a,"已有扩展操作进行中");return;}
         final Object ct;final Object prior;final Object delegate;
         try{
@@ -215,7 +248,7 @@ final class GeckoTimezoneAddonUi {
             if(prior!=null)throw new IllegalStateException("EXISTING_ADDON_PROMPT_DELEGATE");
             Class<?> iface=Class.forName(
                 "org.mozilla.geckoview.WebExtensionController$PromptDelegate");
-            delegate=permissionDelegate(a,iface);
+            delegate=permissionDelegate(a,iface,fox);
             ct.getClass().getMethod("setPromptDelegate",iface).invoke(ct,delegate);
         }catch(Exception e){
             busy.set(false);
@@ -227,7 +260,7 @@ final class GeckoTimezoneAddonUi {
         new Handler(thread.getLooper()).post(()->{
             try{
                 Object pending=ct.getClass().getMethod("install",String.class)
-                    .invoke(ct,SIGNED_XPI);
+                    .invoke(ct,fox?FOX_XPI:SIGNED_XPI);
                 observe(pending,new Delivered(){
                     private void finish(Object ext,Throwable failure){
                         a.runOnUiThread(()->{
@@ -243,8 +276,8 @@ final class GeckoTimezoneAddonUi {
                             if(failure!=null){
                                 message(a,"插件未成功安装：签名、权限或 Gecko 兼容性验证失败");
                             }else if(ext!=null){
-                                message(a,"扩展已安装；尚未验证网页时区效果，请设置并检测");
-                                openPopup(a,ext);
+                                message(a,fox?"FoxyProxy 已安装；代理尚未验证，请检查设置":"扩展已安装；尚未验证网页时区效果，请设置并检测");
+                                if(fox)openFoxOptions(a,ext);else openPopup(a,ext);
                             }
                         });
                         thread.quitSafely();
@@ -276,7 +309,8 @@ final class GeckoTimezoneAddonUi {
         listAndManage(a);
     }
 
-    private static void listAndManage(Activity a){
+    private static void listAndManage(Activity a){listAndManage(a,false);}
+    private static void listAndManage(Activity a,boolean fox){
         if(!busy.compareAndSet(false,true)){message(a,"已有扩展操作进行中");return;}
         HandlerThread thread=new HandlerThread("OGTZ03-gecko-list");
         thread.start();
@@ -291,13 +325,20 @@ final class GeckoTimezoneAddonUi {
                             Object found=null;
                             if(data instanceof List)for(Object ext:(List<?>)data){
                                 try{
-                                    if(ADDON_ID.equals(ext.getClass().getField("id").get(ext))){
+                                    if((fox?FOX_ID:ADDON_ID).equals(ext.getClass().getField("id").get(ext))){
                                         found=ext;break;
                                     }
                                 }catch(Exception ignored){}
                             }
-                            if(found==null){message(a,"当前 GeckoRuntime 未安装 Timezone Guard");return;}
+                            if(found==null){message(a,fox?"当前 GeckoRuntime 未安装 FoxyProxy":"当前 GeckoRuntime 未安装 Timezone Guard");return;}
                             final Object addon=found;
+                            if(fox){
+                                new AlertDialog.Builder(a).setTitle("已安装：FoxyProxy Standard")
+                                    .setItems(new String[]{"打开代理设置（共享运行时）","卸载 FoxyProxy"},
+                                        (d,i)->{if(i==0)openFoxOptions(a,addon);else confirmUninstall(a,addon,true);})
+                                    .setNegativeButton("关闭",null).show();
+                                return;
+                            }
                             Boolean allowed=privatePermission(addon);
                             new AlertDialog.Builder(a)
                                 .setTitle("已安装：Timezone Guard")
@@ -378,8 +419,9 @@ final class GeckoTimezoneAddonUi {
             }).show();
     }
 
-    private static void confirmUninstall(Activity a,Object addon){
-        new AlertDialog.Builder(a).setTitle("卸载 Timezone Guard？")
+    private static void confirmUninstall(Activity a,Object addon){confirmUninstall(a,addon,false);}
+    private static void confirmUninstall(Activity a,Object addon,boolean fox){
+        new AlertDialog.Builder(a).setTitle(fox?"卸载 FoxyProxy？":"卸载 Timezone Guard？")
             .setMessage("将移除扩展及其扩展存储，原有账号 Cookie 与 GeckoSession 不清理。"+
                 "\n正在打开的网页可能需要手动重新加载，才能恢复原生环境。")
             .setNegativeButton("取消",null)
@@ -408,6 +450,20 @@ final class GeckoTimezoneAddonUi {
                     }
                 });
             }).show();
+    }
+    private static void openFoxOptions(Activity a,Object addon){
+        if(a==null||a.isDestroyed()||a.isFinishing())return;
+        try{
+            if(!FOX_ID.equals(addon.getClass().getField("id").get(addon)))
+                throw new IllegalStateException("wrong_extension");
+            Object meta=addon.getClass().getField("metaData").get(addon);
+            String base=(String)meta.getClass().getField("baseUrl").get(meta);
+            if(base==null||!base.matches("moz-extension://[a-fA-F0-9-]{36}/"))
+                throw new IllegalStateException("INVALID_EXTENSION_ORIGIN");
+            Intent i=new Intent(a,CompatSettingsActivity.class);
+            i.putExtra(CompatSettingsActivity.EXTRA_TIMEZONE_ADDON_URL,base+"content/options.html");
+            a.startActivity(i);
+        }catch(Exception failed){message(a,"FoxyProxy 设置页无法打开；未修改账号数据");}
     }
     private static void openPopup(Activity a,Object addon){
         if(a==null||a.isDestroyed()||a.isFinishing())return;
