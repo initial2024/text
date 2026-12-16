@@ -85,6 +85,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Robolectric fetches its framework at first test startup without
+          # retries. Verify the same SDK bytes up front, then run offline.
+          export ROBO_FRAMEWORK_DIR="$RUNNER_TEMP/omni-robo"
+          mkdir -p "$ROBO_FRAMEWORK_DIR"
+          framework() {
+            local ver="$1" digest="$2"
+            local file="android-all-instrumented-$ver.jar"
+            curl --fail --silent --show-error --retry 4 --retry-all-errors --max-time 120 \
+              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$ver/$file" \
+              -o "$ROBO_FRAMEWORK_DIR/$file"
+            printf '%s  %s\n' "$digest" "$ROBO_FRAMEWORK_DIR/$file" | sha512sum -c -
+          }
+          framework 14-robolectric-10818077-i7 7cdc0b1306e7865f1acd25a363073149654caee5b8e278c5ae37ff4724185724eff39f0b0111800b521e640bb28698d9d2e655134a801569a0f07470e7b5f455
+          framework 15-robolectric-12650502-i7 87bdd0341838f5f630e1ff412ab29cb2f06e0f8cb7751f14679d11b4ee6084873001f8f6a8581ae6e139fa7c9a654b632412827430f984ebecc3c2588674f7e7
           gradle --no-daemon --stacktrace :library:testReleaseUnitTest :library:assembleRelease
           test -s library/build/outputs/aar/library-release.aar
       - name: Build compatibility DEX
