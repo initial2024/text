@@ -1,7 +1,7 @@
 name: OmniPaws site permissions and guest files (unsigned)
 on:
   push:
-    branches: [work/omnipaws-site-permissions-guest]
+    branches: [work/omnipaws-site-permissions-guest, work/omnipaws-compact-viewport]
 permissions: {contents: read}
 jobs:
   compile-and-dex:
@@ -25,6 +25,7 @@ jobs:
           python3 original-core-addon/integrated-v05/tools/test_ogaddon19_shortcut.py
           python3 original-core-addon/integrated-v05/tools/test_ogaddon20_proxy_diagnostics.py
           python3 original-core-addon/integrated-v05/tools/test_omnipaws_site_permissions_guest.py
+          python3 original-core-addon/integrated-v05/tools/test_omnipaws_compact_viewport.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,6 +40,9 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/ogslots09-tests
           SRC=library/src/main/java/com/omnigate/integrated
+          python3 tools/test_omnipaws_gecko_permission_roundtrip.py
+          javac -d /tmp/ogslots09-tests "$SRC/BrowserViewport.java" relay-tests/BrowserViewportTest.java
+          java -cp /tmp/ogslots09-tests com.omnigate.integrated.BrowserViewportTest
           javac -d /tmp/ogslots09-tests "$SRC/AccountBrowserSlots.java" "$SRC/AccountQuickSwitchRows.java" relay-tests/AccountBrowserSlotsTest.java relay-tests/AccountQuickSwitchRowsTest.java
           java -cp /tmp/ogslots09-tests com.omnigate.integrated.AccountBrowserSlotsTest
           java -cp /tmp/ogslots09-tests com.omnigate.integrated.AccountQuickSwitchRowsTest
@@ -81,7 +85,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon --stacktrace :library:assembleRelease
+          # Robolectric fetches its framework at first test startup without
+          # retries. Verify the same SDK bytes up front, then run offline.
+          export ROBO_FRAMEWORK_DIR="$RUNNER_TEMP/omni-robo"
+          mkdir -p "$ROBO_FRAMEWORK_DIR"
+          framework() {
+            local ver="$1" digest="$2"
+            local file="android-all-instrumented-$ver.jar"
+            curl --fail --silent --show-error --retry 4 --retry-all-errors --max-time 120 \
+              "https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/$ver/$file" \
+              -o "$ROBO_FRAMEWORK_DIR/$file"
+            printf '%s  %s\n' "$digest" "$ROBO_FRAMEWORK_DIR/$file" | sha512sum -c -
+          }
+          framework 14-robolectric-10818077-i7 7cdc0b1306e7865f1acd25a363073149654caee5b8e278c5ae37ff4724185724eff39f0b0111800b521e640bb28698d9d2e655134a801569a0f07470e7b5f455
+          framework 15-robolectric-12650502-i7 87bdd0341838f5f630e1ff412ab29cb2f06e0f8cb7751f14679d11b4ee6084873001f8f6a8581ae6e139fa7c9a654b632412827430f984ebecc3c2588674f7e7
+          gradle --no-daemon --stacktrace :library:testReleaseUnitTest :library:assembleRelease
           test -s library/build/outputs/aar/library-release.aar
       - name: Build compatibility DEX
         working-directory: original-core-addon/integrated-v05
@@ -101,7 +119,7 @@ jobs:
           echo 'OGIME08_VIVO_ANDROID16_IME_E2E=PENDING'
       - uses: actions/upload-artifact@v4
         with:
-          name: OmniPaws-site-guest-unsigned-compat-dex
+          name: OmniPaws-viewport-unsigned-compat-dex
           path: |
             original-core-addon/integrated-v05/standalone-dex/output/classes.dex
             original-core-addon/integrated-v05/standalone-dex/classes.dex.sha256

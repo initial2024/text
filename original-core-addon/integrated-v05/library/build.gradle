@@ -7,7 +7,18 @@ android {
 }
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
     // Factory supertype already exists in the original APK DEX. Never bundle
     // a duplicate AndroidX core class into the compatibility classes4.dex.
     compileOnly('androidx.core:core:1.13.1') { transitive = false }
+}
+
+// CI uses pre-verified SDK artifacts to avoid test-time HTTP failures.
+tasks.withType(Test).configureEach {
+    def frameworks = System.getenv('ROBO_FRAMEWORK_DIR')
+    if (frameworks) {
+        systemProperty 'robolectric.offline', 'true'
+        systemProperty 'robolectric.dependency.dir', frameworks
+    }
 }

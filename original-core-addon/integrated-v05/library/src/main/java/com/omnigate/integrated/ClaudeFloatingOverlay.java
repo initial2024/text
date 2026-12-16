@@ -69,7 +69,7 @@ public final class ClaudeFloatingOverlay {
     private static int compactHeight(){
         int screen=app.getResources().getDisplayMetrics().heightPixels;
         int target=Math.round(screen*(tallWindow?.70f:.51f));
-        return Math.max(dp(app,300),Math.min(target,dp(app,tallWindow?720:540)));
+        return Math.min(screen,Math.max(dp(app,300),Math.min(target,dp(app,tallWindow?720:540))));
     }
     private static Object session,geckoView;
     private static boolean sessionCloseFailed;
@@ -269,6 +269,10 @@ public final class ClaudeFloatingOverlay {
 
     private static void create(Context context){
         app=context;
+        // This preference only governs OmniPaws' own overlay. It never
+        // resizes a system freeform window or records any browsing data.
+        tallWindow=app.getSharedPreferences("omnipaws_viewport",Context.MODE_PRIVATE)
+            .getBoolean("tall_overlay",true);
         manager=(WindowManager)app.getSystemService(Context.WINDOW_SERVICE);
         if(manager==null)throw new IllegalStateException("window_manager_missing");
         window=new WindowManager.LayoutParams(
@@ -281,8 +285,8 @@ public final class ClaudeFloatingOverlay {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT);
         window.gravity=Gravity.TOP|Gravity.START;
-        window.x=dp(app,10);
-        window.y=dp(app,75);
+        window.x=Math.min(dp(app,10),Math.max(0,app.getResources().getDisplayMetrics().widthPixels-window.width));
+        window.y=Math.min(dp(app,75),Math.max(0,app.getResources().getDisplayMetrics().heightPixels-window.height));
         window.softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
         root=new LinearLayout(app);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -915,7 +919,7 @@ public final class ClaudeFloatingOverlay {
             fullscreenWindow?"还原窗口（不刷新网页）":"全屏显示（不刷新网页）");
         menu.getMenu().add(0,102,102,"设置当前账号 · 标签 / 备注 / 额度");
         menu.getMenu().add(0,103,103,
-            tallWindow?"窗口大小 · 恢复标准高度":"窗口大小 · 加高阅读区");
+            tallWindow?"窗口大小 · 改为紧凑":"窗口大小 · 加高阅读区");
         menu.getMenu().add(0,104,104,"无刷新译文阅读层 / 返回原文");
         menu.getMenu().add(0,105,105,"当前账号空间 · 下载管理");
         menu.getMenu().add(0,106,106,"回到账号空间全页（无刷新）");
@@ -1071,6 +1075,8 @@ public final class ClaudeFloatingOverlay {
             }
             if(item.getItemId()==103){
                 tallWindow=!tallWindow;
+                app.getSharedPreferences("omnipaws_viewport",Context.MODE_PRIVATE)
+                    .edit().putBoolean("tall_overlay",tallWindow).apply();
                 applyWindowGeometry(); // no navigation or GeckoSession change
                 return true;
             }
