@@ -38,7 +38,7 @@ final class AccountQuickSettings {
                 "额度状态与恢复时间",
                 status.isEmpty()?"当前未标记额度":"解除额度状态 · "+status,
                 "打开完整账号管理",
-                "重置当前空间的网页权限（不清登录）",
+                "按网站撤销自动播放权限（不清登录）",
                 AccountBrowserStore.trackingProtection(a,provider,slot)
                     ?"跟踪保护：开启（逐空间）":"跟踪保护：兼容模式（逐空间）",
                 "当前账号空间 · 下载管理 / 删除文件",
@@ -52,7 +52,8 @@ final class AccountQuickSettings {
                     :"收起悬浮窗省内存：关闭（兼容优先）",
                 "当前账号 · 本地时钟（仅应用内显示）及网页时区检测",
                 "浏览器扩展（时区 / 共享代理）",
-                "当前账号 · 独立密码管理中心"
+                "当前账号 · 独立密码管理中心",
+                 "重置此空间全部网页权限（不清登录）"
             },(d,which)->{
                 if(which==0)edit(a,provider,slot);
                 if(which==1)quota(a,provider,slot);
@@ -64,7 +65,8 @@ final class AccountQuickSettings {
                     }catch(RuntimeException ex){feedback(a,"解除额度标记失败");}
                 }
                 if(which==3)AccountManagerUi.show(a);
-                if(which==4)GeckoScopedPermissionGate.offerReset(a,provider,slot);
+                if(which==4)GeckoPlaybackPermissions.showSitePermissions(a,provider,slot);
+                if(which==15)GeckoScopedPermissionGate.offerReset(a,provider,slot);
                 if(which==5)toggleTracking(a,provider,slot);
                 if(which==6){
                     android.content.Intent intent=new android.content.Intent(a,

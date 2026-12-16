@@ -26,6 +26,7 @@ final class GeckoUploadStaging {
     static final long MAX_BATCH=128L*1024*1024;
     static final long MAX_CONTEXT=512L*1024*1024;
     private static final Object LOCK=new Object();
+    private static final java.util.Set<String> retiredGuests=java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final long STALE_AGE=24L*60*60*1000L;
 
     static final class Batch {
@@ -108,6 +109,7 @@ final class GeckoUploadStaging {
             names.length!=source.length)
             throw new IOException("upload_file_count");
         synchronized(LOCK){
+            if(retiredGuests.contains(id))throw new IOException("upload_guest_closed");
             File parent=root(c,id);
             if(!parent.exists()&&!parent.mkdirs())
                 throw new IOException("upload_stage_root_create_failed");
@@ -120,6 +122,7 @@ final class GeckoUploadStaging {
             try{
                 HashSet<Uri> unique=new HashSet<>();
                 for(int i=0;i<source.length;i++){
+                    if(retiredGuests.contains(id))throw new IOException("upload_guest_closed");
                     Uri uri=source[i];
                     if(uri==null||!"content".equals(uri.getScheme())||
                         !unique.add(uri))
@@ -190,6 +193,24 @@ final class GeckoUploadStaging {
             }
             return reclaimed;
         }
+    }
+
+    /** The retired marker precedes disk I/O and outlives any delayed picker callback. */
+    static void retireGuest(Context c,String id){
+        if(!AccountBrowserSlots.validContextId(id)||!retiredGuests.add(id))return;
+        Context app=c.getApplicationContext();
+        new Thread(()->{
+            for(int attempt=0;attempt<2;attempt++){
+                try{clearContext(app,id);return;}
+                catch(IOException failure){
+                    if(attempt==0){
+                        try{Thread.sleep(300L);}catch(InterruptedException stop){
+                            Thread.currentThread().interrupt();return;
+                        }
+                    }else android.util.Log.w("OmniPawsGuest","guest_upload_cleanup_incomplete");
+                }
+            }
+        },"omnipaws-guest-upload-cleanup").start();
     }
 
     /** Scoped account erasure. Never traverse a symlink or another context. */

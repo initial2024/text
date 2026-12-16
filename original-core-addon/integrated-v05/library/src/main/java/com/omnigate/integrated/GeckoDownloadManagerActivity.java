@@ -25,6 +25,9 @@ import java.io.OutputStream;
 public final class GeckoDownloadManagerActivity extends Activity {
     private static final int EXPORT=943;
     private String contextId;
+    private boolean guest;
+    static final String EXTRA_GUEST="og_guest_files";
+    private boolean available(){return !guest||IsolatedGeckoBrowser.ownsGuestContext(contextId);}
     private String exportFilename;
     private LinearLayout list;
     private final Handler refreshHandler=new Handler(Looper.getMainLooper());
@@ -59,7 +62,8 @@ public final class GeckoDownloadManagerActivity extends Activity {
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         contextId=getIntent().getStringExtra(EXTRA_CONTEXT);
-        if(!AccountBrowserSlots.validContextId(contextId)){finish();return;}
+        guest=getIntent().getBooleanExtra(EXTRA_GUEST,false);
+        if(!AccountBrowserSlots.validContextId(contextId)||!available()){finish();return;}
         // Android can recreate this Activity while the system document
         // picker is open. Preserve ONLY the locally chosen file basename.
         if(state!=null)exportFilename=state.getString("og_export_file");
@@ -77,7 +81,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
-        if(contextId==null)return;
+        if(contextId==null||!available()){finish();return;}
         managerVisible=true;
         refreshCycles=0;
         idleRefreshCycles=0;
@@ -94,13 +98,15 @@ public final class GeckoDownloadManagerActivity extends Activity {
         Button b=new Button(this);b.setText(text);b.setAllCaps(false);return b;
     }
     private void render(){
+        if(!available()){finish();return;}
         if(list==null)return;
         list.removeAllViews();
         TextView heading=new TextView(this);
-        heading.setText("OmniGate · 当前账号空间下载管理");
+        heading.setText(guest?"OmniPaws · 访客文件":"OmniPaws · 当前账号空间下载管理");
         heading.setTextSize(20);list.addView(heading);
         TextView description=new TextView(this);
-        description.setText("仅显示当前 Gecko 账号空间保存的文件。"+
+        description.setText(guest?"文件临时保留，关闭访客会清理。想保留请点击“另存到手机”。":
+            "仅显示当前 Gecko 账号空间保存的文件。"+
             "删除不可恢复；另存到手机需要你主动选择位置。"+
             "这些文件不会跨越 Android 工作资料或系统用户自动共享。");
         list.addView(description);
@@ -195,7 +201,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
         },"omnigate-clean-old-download-partials").start();
     }
     private void exportFile(String name){
-        if(!GeckoBrowserDownloads.cleanName(name).equals(name))return;
+        if(!available()||!GeckoBrowserDownloads.cleanName(name).equals(name))return;
         File file=new File(GeckoBrowserDownloads.directory(this,contextId),name);
         if(!file.isFile())return;
         exportFilename=name;
@@ -214,7 +220,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
         super.onActivityResult(req,result,data);
         if(req!=EXPORT)return;
         String name=exportFilename;exportFilename=null;
-        if(result!=RESULT_OK||name==null||data==null||data.getData()==null)return;
+        if(!available()||result!=RESULT_OK||name==null||data==null||data.getData()==null)return;
         Uri dest=data.getData();
         if(!"content".equals(dest.getScheme()))return;
         File source=new File(GeckoBrowserDownloads.directory(this,contextId),name);
@@ -230,7 +236,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
             }catch(Exception ignored){}
             final boolean ok=success;
             runOnUiThread(()->Toast.makeText(this,
-                ok?"已另存到你选择的手机位置":"另存失败；私有文件仍保留",
+                ok?"已另存到你选择的手机位置":(guest?"访客文件未成功另存":"另存失败；私有文件仍保留"),
                 Toast.LENGTH_LONG).show());
         },"omnigate-export-document").start();
     }
