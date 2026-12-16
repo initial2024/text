@@ -64,6 +64,13 @@ final class GeckoPlaybackPermissions {
             if (active == null) throw new IllegalStateException("gecko_runtime_not_ready");
             return runtime.getMethod("getStorageController").invoke(active);
         }
+        // StorageController's two-argument overload is (String, boolean) and
+        // reads the default context. Never retry without the immutable owner.
+        Object getPermissions(Object storage, Scope scope) throws Exception {
+            return storage.getClass().getMethod("getPermissions",
+                    String.class, String.class, boolean.class)
+                    .invoke(storage, scope.origin, scope.profile, false);
+        }
         void clear(Object storage, Object permission) throws Exception {
             storage.getClass().getMethod("setPermission", content, int.class)
                     .invoke(storage, permission, ask);
@@ -146,35 +153,35 @@ final class GeckoPlaybackPermissions {
             if (!live()) { cancel(); return; }
             visible = scope;
             Object token = new Object(); ticket = token;
-            if (guest) { show(token, scope); return; }
+            if (guest) { show(token, scope, false); return; }
             // Consult Gecko's own exact, existing record on reopening. No parallel
             // SQLite/preferences database, no time promises Gecko cannot enforce.
-            Runnable fallback = () -> show(token, scope);
+            Runnable fallback = () -> show(token, scope, true);
             timeout = fallback;
             UI.postDelayed(fallback, 1200);
             try {
                 Object storage = engine.storage();
-                Object result = storage.getClass().getMethod("getPermissions", String.class, String.class)
-                        .invoke(storage, scope.origin, profile);
+                Object result = engine.getPermissions(storage, scope);
                 engine.read(result, list -> {
                     if (ticket != token || dialog != null) return;
                     try {
                         int choice = engine.ask;
                         for (Object p : list) {
-                            if (!scope.equals(engine.scope(p, false))) continue;
+                            if (!scope.equals(engine.scope(p, false)) ||
+                                    !engine.sameRequestOrigin(p, scope)) continue;
                             int v = engine.value(p);
                             if (v != engine.allow && v != engine.deny) continue;
                             if (choice != engine.ask && choice != v) { fallback.run(); return; }
                             choice = v;
                         }
-                        if (choice == engine.ask) fallback.run();
+                        if (choice == engine.ask) show(token, scope, false);
                         else complete(token, choice);
                     } catch (Exception unsupported) { fallback.run(); }
                 }, fallback);
             } catch (Exception unsupported) { fallback.run(); }
         }
 
-        private void show(Object token, Scope scope) {
+        private void show(Object token, Scope scope, boolean readFailed) {
             if (ticket != token || dialog != null) return;
             if (timeout != null) { UI.removeCallbacks(timeout); timeout = null; }
             if (!live()) { cancel(); return; }
@@ -184,10 +191,13 @@ final class GeckoPlaybackPermissions {
             SitePlaybackPolicy.Duration duration = guest
                     ? SitePlaybackPolicy.Duration.PRIVATE_SESSION
                     : SitePlaybackPolicy.Duration.UNTIL_REVOKED;
-            dialog = new AlertDialog.Builder(activity).setTitle("允许网站自动播放？")
+            dialog = new AlertDialog.Builder(activity).setTitle(
+                    scope.kind == Kind.AUDIBLE ? "允许有声自动播放？" : "允许静音自动播放？")
                     .setMessage(scope.origin + "\n" + name(scope.kind) + "\n\n" +
                             (guest ? "访客选择仅在这个私密空间有效。"
-                                   : "记住选择只用于此网站和此账号空间，直到你撤销。") +
+                                   : (readFailed ? "暂时无法核对已保存的选择，可能会再次询问。"
+                                           : "只记住此网站和此账号空间的选择。") +
+                                     "有声和静音自动播放分别设置。") +
                             "\n不会开启相机、麦克风或 Android 系统权限。")
                     .setPositiveButton(guest ? "仅此访客允许" : "允许并记住",
                             (d,w) -> choose(token, duration, engine.allow))
@@ -280,7 +290,7 @@ final class GeckoPlaybackPermissions {
                     Map<Scope, Integer> rows = new LinkedHashMap<>();
                     for (Object p : list) {
                         Scope scope = e.scope(p, false);
-                        if (scope == null || !id.equals(scope.profile)) continue;
+                        if (scope == null || !id.equals(scope.profile) || !e.sameRequestOrigin(p, scope)) continue;
                         int value = e.value(p);
                         if (value == e.allow || value == e.deny) rows.put(scope, value);
                     }
@@ -315,8 +325,7 @@ final class GeckoPlaybackPermissions {
         try {
             Engine e = new Engine();
             Object storage = e.storage();
-            Object result = storage.getClass().getMethod("getPermissions", String.class, String.class)
-                    .invoke(storage, scope.origin, scope.profile);
+            Object result = e.getPermissions(storage, scope);
             e.read(result, list -> {
                 if (!owns(a, provider, slot, scope.profile)) return;
                 try {
@@ -324,10 +333,26 @@ final class GeckoPlaybackPermissions {
                         if (scope.equals(p.visible)) p.cancel();
                     int updated = 0;
                     for (Object p : list) {
-                        if (!scope.equals(e.scope(p, false)) || e.value(p) == e.ask) continue;
+                        if (!scope.equals(e.scope(p, false)) || !e.sameRequestOrigin(p, scope) ||
+                                e.value(p) == e.ask) continue;
                         e.clear(storage, p); updated++;
                     }
-                    toast(a, updated > 0 ? "已提交撤销，本空间登录未清除" : "此项已恢复为默认");
+                    if (updated == 0) { toast(a, "此项已恢复为默认"); return; }
+                    // setPermission is asynchronous; re-read before claiming success.
+                    Runnable pending = () -> {
+                        if (owns(a, provider, slot, scope.profile))
+                            toast(a, "已提交撤销，暂未确认；请重新查看此项");
+                    };
+                    e.read(e.getPermissions(storage, scope), after -> {
+                        if (!owns(a, provider, slot, scope.profile)) return;
+                        try {
+                            for (Object p : after) {
+                                if (scope.equals(e.scope(p, false)) && e.sameRequestOrigin(p, scope) &&
+                                        e.value(p) != e.ask) { pending.run(); return; }
+                            }
+                            toast(a, "已撤销，本空间登录未清除");
+                        } catch (Exception unsupported) { pending.run(); }
+                    }, pending);
                 } catch (Exception error) { toast(a, "撤销未完成；未清除任何登录数据"); }
             }, () -> toast(a, "读取权限失败，未进行撤销"));
         } catch (Exception error) { toast(a, "无法提交撤销；未清除任何登录数据"); }

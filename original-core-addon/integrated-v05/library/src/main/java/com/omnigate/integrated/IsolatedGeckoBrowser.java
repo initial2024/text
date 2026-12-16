@@ -58,6 +58,8 @@ final class IsolatedGeckoBrowser {
     private final LinearLayout root;
     private final Button fullscreenExit;
     private final EditText addressInput;
+    private final Button toolsToggle, accountChip, siteChip;
+    private final ScrollView toolsPanel;
     private String currentUrl;
     private String committedPasswordPage;
     private Object passwordRuntime;
@@ -439,8 +441,23 @@ final class IsolatedGeckoBrowser {
         };
         root=new LinearLayout(host);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(host,12),dp(host,12),dp(host,12),dp(host,8));
+        root.setPadding(0,0,0,0);
         root.setBackgroundColor(0xFF0B1024);
+        // Keep the web surface attached. Extra tools are opt-in, scrollable
+        // and height-bounded even on short screens or with a large font.
+        toolsPanel=new ScrollView(host){
+            @Override protected void onMeasure(int widthSpec,int heightSpec){
+                int limit=BrowserViewport.panelLimit(MeasureSpec.getSize(heightSpec),
+                    dp(host,48),dp(host,320));
+                super.onMeasure(widthSpec,MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
+            }
+        };
+        toolsPanel.setVisibility(View.GONE);
+        LinearLayout details=new LinearLayout(host);
+        details.setOrientation(LinearLayout.VERTICAL);
+        details.setPadding(dp(host,8),dp(host,4),dp(host,8),dp(host,8));
+        details.setBackgroundColor(0xFF101832);
+        toolsPanel.addView(details,new ScrollView.LayoutParams(-1,-2));
         TextView info=new TextView(host);
         info.setText("OmniPaws  /  "+provider.toUpperCase(java.util.Locale.ROOT)+
             (guestWindow?"\n临时访客 · 私密浏览":
@@ -451,42 +468,56 @@ final class IsolatedGeckoBrowser {
         info.setTypeface(null,android.graphics.Typeface.BOLD);
         info.setPadding(dp(host,8),dp(host,5),dp(host,8),dp(host,9));
         info.setTextColor(0xFFF3F4FF);
-        // Always-visible native account entry: Claude's own avatar/menu may
-        // appear later because the site hydrates asynchronously. This control
-        // never asserts login success, touches site DOM, or loads a second page.
+        details.addView(info);
         LinearLayout nativeHeader=new LinearLayout(host);
         nativeHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        nativeHeader.addView(info,new LinearLayout.LayoutParams(0,-2,1f));
+        nativeHeader.setPadding(dp(host,4),0,dp(host,4),0);
+        accountChip=chromeButton("");
+        accountChip.setSingleLine(false);
+        accountChip.setMaxLines(2);
+        accountChip.setTextSize(11);
+        setAccountChip(-1);
+        nativeHeader.addView(accountChip,new LinearLayout.LayoutParams(dp(host,80),-1));
         if(!guestWindow){
-            Button accountEntry=button("账号空间 ▾");
-            accountEntry.setContentDescription(
-                "OmniGate 本地账号空间菜单，不是网站登录头像");
-            accountEntry.setOnClickListener(v->showNativeAccountMenu(accountEntry));
-            nativeHeader.addView(accountEntry,
-                new LinearLayout.LayoutParams(dp(host,102),dp(host,44)));
+            accountChip.setOnClickListener(v->showNativeAccountMenu(accountChip));
         }else{
+            LinearLayout guestActions=new LinearLayout(host);
             Button extensionEntry=button("扩展权限");
             extensionEntry.setContentDescription("临时访客扩展权限管理，与持久账号空间无关");
             extensionEntry.setOnClickListener(v->GeckoTimezoneAddonUi.showGuestPermissions(host));
-            nativeHeader.addView(extensionEntry,
-                new LinearLayout.LayoutParams(dp(host,92),dp(host,44)));
+            guestActions.addView(extensionEntry,new LinearLayout.LayoutParams(0,-2,1f));
             Button guestFiles=button("文件");
             guestFiles.setContentDescription("访客文件 · 退出前可主动另存");
             guestFiles.setOnClickListener(v->showDownloads());
-            nativeHeader.addView(guestFiles,new LinearLayout.LayoutParams(dp(host,54),dp(host,44)));
+            guestActions.addView(guestFiles,new LinearLayout.LayoutParams(0,-2,1f));
+            details.addView(guestActions);
+            accountChip.setOnClickListener(v->toggleTools());
         }
+        siteChip=chromeButton("网址");
+        siteChip.setTextDirection(View.TEXT_DIRECTION_LTR);
+        siteChip.setEllipsize(android.text.TextUtils.TruncateAt.START);
+        siteChip.setTextColor(0xFFB9F2F4);
+        siteChip.setBackground(surface(0xFF141D36,10,host));
+        siteChip.setOnClickListener(v->showAddressDialog());
+        nativeHeader.addView(siteChip,new LinearLayout.LayoutParams(0,-1,1f));
         Button foxShortcut=button("🦊");
         foxShortcut.setContentDescription("FoxyProxy 全局代理：点击切换模式，长按编辑代理列表");
         foxShortcut.setMinWidth(0);foxShortcut.setMinimumWidth(0);foxShortcut.setPadding(0,0,0,0);
         foxShortcut.setOnClickListener(v->GeckoTimezoneAddonUi.quickFox(host,false));
         foxShortcut.setOnLongClickListener(v->{GeckoTimezoneAddonUi.quickFox(host,true);return true;});
-        nativeHeader.addView(foxShortcut,new LinearLayout.LayoutParams(dp(host,44),dp(host,44)));
-        root.addView(nativeHeader);
+        nativeHeader.addView(foxShortcut,new LinearLayout.LayoutParams(dp(host,48),-1));
+        toolsToggle=chromeButton("工具 ▾");
+        toolsToggle.setContentDescription("展开账号、网址和网页工具");
+        toolsToggle.setBackground(surface(0xFF42378C,10,host));
+        toolsToggle.setOnClickListener(v->toggleTools());
+        nativeHeader.addView(toolsToggle,new LinearLayout.LayoutParams(dp(host,66),-1));
+        root.addView(nativeHeader,new LinearLayout.LayoutParams(-1,dp(host,48)));
+        root.addView(toolsPanel,new LinearLayout.LayoutParams(-1,-2));
         if(!guestWindow){
             TextView clockLabel=new TextView(host);
             clockLabel.setTextSize(11);clockLabel.setTextColor(0xFFCCD7F7);
             clockLabel.setPadding(dp(host,7),0,dp(host,7),dp(host,5));
-            root.addView(clockLabel);
+            details.addView(clockLabel);
             nativeClock=new AccountTimeZoneUi.LiveClock(
                 host,clockLabel,()->provider,()->selected);
             clockLabel.setOnClickListener(v->{
@@ -496,7 +527,7 @@ final class IsolatedGeckoBrowser {
         HorizontalScrollView scroll=new HorizontalScrollView(host);
         tabs=new LinearLayout(host);tabs.setOrientation(LinearLayout.HORIZONTAL);
         scroll.addView(tabs);
-        root.addView(scroll);
+        details.addView(scroll);
         if(guestWindow)scroll.setVisibility(View.GONE);
         // Browsing always stays inside the manually selected GeckoSession.
         LinearLayout addressBar=new LinearLayout(host);
@@ -541,10 +572,17 @@ final class IsolatedGeckoBrowser {
         Button home=button("主页");
         home.setOnClickListener(v->navigateTo(AccountBrowserSlots.home(provider)));
         addressBar.addView(home,new LinearLayout.LayoutParams(dp(host,50),dp(host,44)));
-        root.addView(addressBar);
+        details.addView(addressBar);
         state=new TextView(host);state.setTextColor(0xFF86E8EE);
-        state.setTextSize(12);state.setPadding(dp(host,7),dp(host,6),dp(host,7),dp(host,6));
-        root.addView(state);
+        state.setTextSize(11);
+        state.setSingleLine(true);
+        state.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        state.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        state.setPadding(dp(host,8),0,dp(host,8),0);
+        state.setOnClickListener(v->new AlertDialog.Builder(host)
+            .setTitle("当前页面状态").setMessage(state.getText())
+            .setPositiveButton("关闭",null).show());
+        root.addView(state,new LinearLayout.LayoutParams(-1,dp(host,24)));
         TextView instructions=new TextView(host);
         instructions.setText(guestWindow
             ? "关闭后清理访客站点数据；仍可能被网站识别设备。"
@@ -555,11 +593,11 @@ final class IsolatedGeckoBrowser {
               "网页 Token 无可信统计来源。");
         instructions.setTextColor(0xFFAFB9DE);
         instructions.setTextSize(11);
-        root.addView(instructions);
+        details.addView(instructions);
         localBudgetState=new TextView(host);
         localBudgetState.setTextColor(0xFFCAD3F2);
         localBudgetState.setTextSize(11);
-        root.addView(localBudgetState);
+        details.addView(localBudgetState);
         if(AccountBrowserSlots.browserOnly(provider)||guestWindow)
             localBudgetState.setVisibility(View.GONE);
         LinearLayout budgetActions=new LinearLayout(host);
@@ -573,7 +611,7 @@ final class IsolatedGeckoBrowser {
         budgetActions.addView(configure,new LinearLayout.LayoutParams(0,-2,1f));
         budgetActions.addView(autoToggle,new LinearLayout.LayoutParams(0,-2,1f));
         budgetActions.addView(completed,new LinearLayout.LayoutParams(0,-2,1f));
-        root.addView(budgetActions);
+        details.addView(budgetActions);
         if(AccountBrowserSlots.browserOnly(provider)||guestWindow)
             budgetActions.setVisibility(View.GONE);
         Button mainTarget=button("设为主执行目标 · 核验接线");
@@ -581,7 +619,7 @@ final class IsolatedGeckoBrowser {
         LinearLayout.LayoutParams targetParams=new LinearLayout.LayoutParams(-1,dp(host,45));
         targetParams.topMargin=dp(host,7);
         if(AccountBrowserSlots.nativeExecutorSupported(provider)&&!guestWindow)
-            root.addView(mainTarget,targetParams);
+            details.addView(mainTarget,targetParams);
         display=new FrameLayout(host);
         root.addView(display,new LinearLayout.LayoutParams(-1,0,1));
         pageProgress=new GeckoLoadIndicator(host,display);
@@ -649,21 +687,17 @@ final class IsolatedGeckoBrowser {
                 }
             }
         });
-        Button back=button("后退");back.setOnClickListener(v->callSession("goBack"));
-        Button reload=button("刷新");reload.setOnClickListener(v->callSession("reload"));
-        Button translate=button("翻译");
+        Button back=chromeButton("后退");back.setOnClickListener(v->callSession("goBack"));
+        Button reload=chromeButton("刷新");reload.setOnClickListener(v->callSession("reload"));
+        Button translate=chromeButton("翻译");
         translate.setOnClickListener(v->GeckoPageTranslate.showMenu(host,translate,session,geckoView));
-        Button fullscreen=button("全屏模型");
+        Button fullscreen=chromeButton("全屏");
         fullscreen.setOnClickListener(v->setFullscreen(true));
-        Button close=button("关闭");close.setOnClickListener(v->dialog.dismiss());
-        if(!guestWindow)
-            footer.addView(add,new LinearLayout.LayoutParams(0,-2,3f));
-        footer.addView(back,new LinearLayout.LayoutParams(0,-2,1f));
-        footer.addView(reload,new LinearLayout.LayoutParams(0,-2,1f));
-        footer.addView(translate,new LinearLayout.LayoutParams(0,-2,1.1f));
-        footer.addView(fullscreen,new LinearLayout.LayoutParams(0,-2,1.8f));
-        footer.addView(close,new LinearLayout.LayoutParams(0,-2,1f));
-        root.addView(footer);
+        Button close=chromeButton("关闭");close.setOnClickListener(v->dialog.dismiss());
+        if(!guestWindow)details.addView(add,new LinearLayout.LayoutParams(-1,dp(host,48)));
+        for(Button control:new Button[]{back,reload,translate,fullscreen,close})
+            footer.addView(control,new LinearLayout.LayoutParams(0,-1,1f));
+        root.addView(footer,new LinearLayout.LayoutParams(-1,dp(host,48)));
         if(!guestWindow){
             LinearLayout accountActions=new LinearLayout(host);
             Button floatOpen=button("↗ 当前账号 · 悬浮窗");
@@ -676,7 +710,7 @@ final class IsolatedGeckoBrowser {
                 if(selected>=0)AccountQuickSettings.show(host,provider,selected);
             });
             accountActions.addView(quick,new LinearLayout.LayoutParams(0,dp(host,42),1));
-            root.addView(accountActions,new LinearLayout.LayoutParams(-1,dp(host,42)));
+            details.addView(accountActions,new LinearLayout.LayoutParams(-1,dp(host,42)));
         }
         root.setFitsSystemWindows(false);
         root.setOnApplyWindowInsetsListener((view,insets)->{
@@ -699,9 +733,12 @@ final class IsolatedGeckoBrowser {
             if(activeBrowser==this)activeBrowser=null;
         });
         dialog.setOnKeyListener((d,key,event)->{
-            if(fullscreenMode && key==android.view.KeyEvent.KEYCODE_BACK){
-                if(event.getAction()==android.view.KeyEvent.ACTION_UP)
-                    setFullscreen(false);
+            if(key==android.view.KeyEvent.KEYCODE_BACK &&
+                    (fullscreenMode || toolsPanel.getVisibility()==View.VISIBLE)){
+                if(event.getAction()==android.view.KeyEvent.ACTION_UP && !event.isCanceled()){
+                    if(fullscreenMode)setFullscreen(false);
+                    else toggleTools();
+                }
                 return true;
             }
             return false;
@@ -805,10 +842,8 @@ final class IsolatedGeckoBrowser {
             root.setPadding(0,0,0,0);
         }else{
             root.setPadding(
-                dp(host,12)+Math.max(barLeft,cutLeft),
-                dp(host,12)+Math.max(barTop,cutTop),
-                dp(host,12)+Math.max(barRight,cutRight),
-                dp(host,8)+Math.max(barBottom,cutBottom));
+                Math.max(barLeft,cutLeft),Math.max(barTop,cutTop),
+                Math.max(barRight,cutRight),Math.max(barBottom,cutBottom));
         }
         positionFullscreenControls(cutTop,cutRight);
     }
@@ -1151,6 +1186,7 @@ final class IsolatedGeckoBrowser {
                         started[0]=android.os.SystemClock.elapsedRealtime();
                         host.runOnUiThread(()->{
                             if(session==ownedSession&&dialog.isShowing()){
+                                siteChip.setText("加载中");
                                 pageProgress.start(ownedSession);
                                 state.setText(provider.toUpperCase(java.util.Locale.ROOT)+
                                     " 网页正在加载 · 未触发自动刷新或更换账号");
@@ -1175,6 +1211,9 @@ final class IsolatedGeckoBrowser {
                         host.runOnUiThread(()->{
                             if(session!=ownedSession||!dialog.isShowing())return;
                             pageProgress.stop(ownedSession);
+                            // Some same-document loads do not deliver a new committed location.
+                            if("加载中".contentEquals(siteChip.getText()))
+                                siteChip.setText(success?"网址":"加载失败");
                             if(lastPageFailure!=null){
                                 state.setText(lastPageFailure+
                                     " · 未自动重试，请点击“主页”手动重新打开");
@@ -1284,6 +1323,7 @@ final class IsolatedGeckoBrowser {
                         String reason=GeckoPageFailureUi.detail(failure);
                         host.runOnUiThread(()->{
                             if(session==ownedSession && dialog.isShowing()){
+                                siteChip.setText("加载失败");
                                 lastPageFailure=reason;
                                 pageProgress.stop(ownedSession);
                                 state.setText(reason+
@@ -1298,6 +1338,7 @@ final class IsolatedGeckoBrowser {
                         String current=(String)args[1];
                         if(session==ownedSession)GeckoPlaybackPermissions.pageCommitted(ownedSession,current);
                         host.runOnUiThread(()->{
+                            if(session==ownedSession)siteChip.setText(BrowserViewport.siteLabel(current));
                             if(session==ownedSession &&
                               (current.startsWith("http://")||current.startsWith("https://"))){
                                 if(currentUrl!=null&&!currentUrl.equals(current))
@@ -1324,6 +1365,34 @@ final class IsolatedGeckoBrowser {
         b.setBackground(surface(0xFF282E55,12,host));
         b.setMinHeight(dp(host,43));
         return b;
+    }
+    private Button chromeButton(String name){
+        Button b=button(name);
+        b.setMinWidth(0);b.setMinimumWidth(0);
+        b.setMinHeight(0);b.setMinimumHeight(0);
+        b.setPadding(dp(host,3),0,dp(host,3),0);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return b;
+    }
+    private void setAccountChip(int slot){
+        String account=guestWindow?"临时访客":slot>=0?"账号 "+(slot+1):"账号空间";
+        accountChip.setText(provider.toUpperCase(java.util.Locale.ROOT)+"\n"+account+" ▾");
+        accountChip.setContentDescription(provider+"，"+account+
+            (guestWindow?"，访客工具":"，打开本地账号空间菜单，不是网站登录头像"));
+    }
+    private void toggleTools(){
+        if(fullscreenMode)return;
+        boolean expand=toolsPanel.getVisibility()!=View.VISIBLE;
+        if(!expand&&addressInput.hasFocus()){
+            addressInput.clearFocus();
+            android.view.inputmethod.InputMethodManager ime=
+                (android.view.inputmethod.InputMethodManager)host.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if(ime!=null)ime.hideSoftInputFromWindow(addressInput.getWindowToken(),0);
+        }
+        toolsPanel.setVisibility(expand?View.VISIBLE:View.GONE);
+        toolsToggle.setText(expand?"收起 ▴":"工具 ▾");
+        toolsToggle.setContentDescription(expand?"收起工具，扩大网页":"展开账号、网址和网页工具");
     }
     private void showFrameOnly(){
         dialog.show();
@@ -1625,6 +1694,7 @@ final class IsolatedGeckoBrowser {
         }
     }
     private void renderTabs(){
+        setAccountChip(selected);
         tabs.removeAllViews();
         if(guestWindow)return;
         int count=AccountBrowserStore.count(host,provider);
@@ -1761,6 +1831,7 @@ final class IsolatedGeckoBrowser {
             navigateTo(AccountBrowserSlots.home(provider));
             if(!guestWindow)AccountBrowserStore.select(host,provider,index);
             selected=guestWindow?-1:index;
+            setAccountChip(selected);
             if(nativeClock!=null)nativeClock.refresh();
             if(!guestWindow)refreshLocalBudget();
             state.setText(guestWindow
@@ -1794,6 +1865,9 @@ final class IsolatedGeckoBrowser {
         GeckoBrowserDownloads.cancelSession(prior);
         String guestId=guestContextId;
         session=null;geckoView=null;selected=-1;currentUrl=null;guestContextId=null;
+        setAccountChip(-1);
+        siteChip.setText("网址");
+        addressInput.setText("");
         committedPasswordPage=null;passwordPageEpoch++;passwordRuntime=null;
         lastPageFailure=null;contentProcessTerminated=false;
         if(view!=null){

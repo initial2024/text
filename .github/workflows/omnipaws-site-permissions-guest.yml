@@ -1,7 +1,7 @@
 name: OmniPaws site permissions and guest files (unsigned)
 on:
   push:
-    branches: [work/omnipaws-site-permissions-guest]
+    branches: [work/omnipaws-site-permissions-guest, work/omnipaws-compact-viewport]
 permissions: {contents: read}
 jobs:
   compile-and-dex:
@@ -25,6 +25,7 @@ jobs:
           python3 original-core-addon/integrated-v05/tools/test_ogaddon19_shortcut.py
           python3 original-core-addon/integrated-v05/tools/test_ogaddon20_proxy_diagnostics.py
           python3 original-core-addon/integrated-v05/tools/test_omnipaws_site_permissions_guest.py
+          python3 original-core-addon/integrated-v05/tools/test_omnipaws_compact_viewport.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,6 +40,9 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/ogslots09-tests
           SRC=library/src/main/java/com/omnigate/integrated
+          python3 tools/test_omnipaws_gecko_permission_roundtrip.py
+          javac -d /tmp/ogslots09-tests "$SRC/BrowserViewport.java" relay-tests/BrowserViewportTest.java
+          java -cp /tmp/ogslots09-tests com.omnigate.integrated.BrowserViewportTest
           javac -d /tmp/ogslots09-tests "$SRC/AccountBrowserSlots.java" "$SRC/AccountQuickSwitchRows.java" relay-tests/AccountBrowserSlotsTest.java relay-tests/AccountQuickSwitchRowsTest.java
           java -cp /tmp/ogslots09-tests com.omnigate.integrated.AccountBrowserSlotsTest
           java -cp /tmp/ogslots09-tests com.omnigate.integrated.AccountQuickSwitchRowsTest
@@ -81,7 +85,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon --stacktrace :library:assembleRelease
+          gradle --no-daemon --stacktrace :library:testReleaseUnitTest :library:assembleRelease
           test -s library/build/outputs/aar/library-release.aar
       - name: Build compatibility DEX
         working-directory: original-core-addon/integrated-v05
@@ -101,7 +105,7 @@ jobs:
           echo 'OGIME08_VIVO_ANDROID16_IME_E2E=PENDING'
       - uses: actions/upload-artifact@v4
         with:
-          name: OmniPaws-site-guest-unsigned-compat-dex
+          name: OmniPaws-viewport-unsigned-compat-dex
           path: |
             original-core-addon/integrated-v05/standalone-dex/output/classes.dex
             original-core-addon/integrated-v05/standalone-dex/classes.dex.sha256
