@@ -41,6 +41,11 @@ final class IsolatedGeckoBrowser {
         return current!=null && current.session==expected && 
             current.dialog.isShowing() && !sessionCloseFailed;
     }
+    static boolean ownsGuestContext(String id){
+        IsolatedGeckoBrowser current=activeBrowser;
+        return current!=null&&current.guestWindow&&id!=null&&id.equals(current.guestContextId)&&
+            current.session!=null&&ownsLiveSession(current.session);
+    }
     private final Activity host;
     private final String provider;
     private final int startingSlot;
@@ -328,6 +333,8 @@ final class IsolatedGeckoBrowser {
             state.setText("无刷新转移未完成；原网页保留，请检查悬浮窗权限或窗口状态");
             return;
         }
+        // Invalidate prompts belonging to the previous Activity.
+        GeckoPlaybackPermissions.close(session);
         // On success the SAME GeckoSession is now attached to the overlay.
         // Do not call GeckoSession.close() from Dialog.onDismiss.
         pageProgress.clear();
@@ -379,6 +386,9 @@ final class IsolatedGeckoBrowser {
             GeckoSelectionControls.fullPage(existingSession,host,(View)newView,
                 ()->ownsLiveSession(existingSession));
             activeBrowser=target;
+            GeckoPlaybackPermissions.close(existingSession);
+            GeckoScopedPermissionGate.install(host,existingSession,id,
+                ()->ownsLiveSession(existingSession));
             target.followCurrentLocation(existingSession,
                 Class.forName("org.mozilla.geckoview.GeckoSession"),slot);
             target.followClaudePageProgress(existingSession,
@@ -460,6 +470,10 @@ final class IsolatedGeckoBrowser {
             extensionEntry.setOnClickListener(v->GeckoTimezoneAddonUi.showGuestPermissions(host));
             nativeHeader.addView(extensionEntry,
                 new LinearLayout.LayoutParams(dp(host,92),dp(host,44)));
+            Button guestFiles=button("文件");
+            guestFiles.setContentDescription("访客文件 · 退出前可主动另存");
+            guestFiles.setOnClickListener(v->showDownloads());
+            nativeHeader.addView(guestFiles,new LinearLayout.LayoutParams(dp(host,54),dp(host,44)));
         }
         Button foxShortcut=button("🦊");
         foxShortcut.setContentDescription("FoxyProxy 全局代理：点击切换模式，长按编辑代理列表");
@@ -922,13 +936,13 @@ final class IsolatedGeckoBrowser {
     }
 
     private void showDownloads(){
-        if(guestWindow||selected<0||session==null){
-            state.setText("仅支持已打开的持久账号空间下载列表");return;
+        if(session==null||guestWindow&&!ownsGuestContext(guestContextId)||!guestWindow&&selected<0){
+            state.setText("当前空间尚未打开文件管理");return;
         }
-        android.content.Intent intent=new android.content.Intent(host,
-            GeckoDownloadManagerActivity.class);
-        intent.putExtra(GeckoDownloadManagerActivity.EXTRA_CONTEXT,
+        android.content.Intent intent=new android.content.Intent(host,GeckoDownloadManagerActivity.class);
+        intent.putExtra(GeckoDownloadManagerActivity.EXTRA_CONTEXT,guestWindow ? guestContextId :
             AccountBrowserStore.contextId(host,provider,selected));
+        if(guestWindow)intent.putExtra(GeckoDownloadManagerActivity.EXTRA_GUEST,true);
         host.startActivity(intent);
     }
 
@@ -977,7 +991,7 @@ final class IsolatedGeckoBrowser {
             menu.getMenu().add(0,6,4,"当前账号 · 悬浮窗");
         menu.getMenu().add(0,5,5,"退出全屏");
         menu.getMenu().add(0,7,6,"翻译网页 / 恢复原文");
-        if(!guestWindow)menu.getMenu().add(0,8,7,"当前账号空间 · 下载管理");
+        menu.getMenu().add(0,8,7,guestWindow?"访客文件 · 另存":"当前账号空间 · 下载管理");
         if(guestWindow)menu.getMenu().add(0,9,8,"临时访客 · 扩展权限");
         menu.getMenu().add(0,12,9,"生成新密码（注册时使用）");
         if(!guestWindow)menu.getMenu().add(0,13,10,"填入此空间保存的密码");
@@ -1127,6 +1141,8 @@ final class IsolatedGeckoBrowser {
                     if(args==null||args.length<2||args[0]!=ownedSession)return null;
                     if("onPageStart".equals(event)){
                         if(session==ownedSession){
+                            GeckoPlaybackPermissions.pageChanged(ownedSession,
+                                args[1] instanceof String?(String)args[1]:null);
                             committedPasswordPage=null;passwordPageEpoch++;
                             GeckoBrowserTransfers.cancelSession(host,ownedSession);
                             lastPageFailure=null;
@@ -1224,6 +1240,7 @@ final class IsolatedGeckoBrowser {
             return;
         }
         try{
+            GeckoPlaybackPermissions.pageChanged(session,url);
             GeckoBrowserTransfers.cancelSession(host,session);
             pageProgress.request(session);
             session.getClass().getMethod("loadUri",String.class).invoke(session,url);
@@ -1262,7 +1279,7 @@ final class IsolatedGeckoBrowser {
                             ()->GeckoLiveWindowHandoff.owns(ownedSession),strict);
                     if("onLoadError".equals(method.getName())&&
                             args!=null&&args.length>=3&&args[0]==ownedSession){
-                        if(session==ownedSession){committedPasswordPage=null;passwordPageEpoch++;}
+                        if(session==ownedSession){GeckoPlaybackPermissions.pageChanged(ownedSession);committedPasswordPage=null;passwordPageEpoch++;}
                         Object failure=args[2];
                         String reason=GeckoPageFailureUi.detail(failure);
                         host.runOnUiThread(()->{
@@ -1279,6 +1296,7 @@ final class IsolatedGeckoBrowser {
                         args!=null && args.length>1 && args[0]==ownedSession && args[1] instanceof String){
                         if(session==ownedSession){committedPasswordPage=(String)args[1];passwordPageEpoch++;}
                         String current=(String)args[1];
+                        if(session==ownedSession)GeckoPlaybackPermissions.pageCommitted(ownedSession,current);
                         host.runOnUiThread(()->{
                             if(session==ownedSession &&
                               (current.startsWith("http://")||current.startsWith("https://"))){
@@ -1726,9 +1744,9 @@ final class IsolatedGeckoBrowser {
                         catch(RuntimeException rejected){return false;}
                     });
                 });
-            GeckoScopedPermissionGate.install(host,created,id,
+            GeckoScopedPermissionGate.install(host,created,id,guestWindow,
                 ()->GeckoLiveWindowHandoff.owns(created));
-            GeckoBrowserDownloads.attach(host,created,id,
+            GeckoBrowserDownloads.attach(host,created,id,guestWindow,
                 ()->GeckoLiveWindowHandoff.owns(created),
                 event->{
                     if(session!=created||!dialog.isShowing())return;
@@ -1770,6 +1788,7 @@ final class IsolatedGeckoBrowser {
     private void releaseSession(){
         Object prior=session,view=geckoView;
         FoxyProxyDiagnostics.tabActive(prior,false);
+        GeckoPlaybackPermissions.close(prior);
         pageProgress.clear();
         GeckoBrowserTransfers.cancelSession(host,prior);
         GeckoBrowserDownloads.cancelSession(prior);
@@ -1796,6 +1815,10 @@ final class IsolatedGeckoBrowser {
                 sessionCloseFailed=true;
                 android.util.Log.w("OmniGateBrowser","guest_session_close_failed");
             }
+        }
+        if(guestId!=null){
+            // The file owner was invalidated above. Never wait for SAF disk I/O on the UI thread.
+            GeckoUploadStaging.retireGuest(host,guestId);
         }
         if(guestId!=null && closed){
             // Per-context only: NEVER clear the main Gecko profile or any

@@ -165,14 +165,15 @@ final class GeckoBrowserDownloads {
         final InputStream body;
         final String contextId;
         final String source,filename;
+        final boolean guest;
         final BooleanSupplier owner;
         final String token=UUID.randomUUID().toString();
         final AtomicBoolean taken=new AtomicBoolean();
         final AtomicBoolean cancelled=new AtomicBoolean();
-        Transfer(Context app,Object session,InputStream body,String id,String source,String name,BooleanSupplier owner){
+        Transfer(Context app,Object session,InputStream body,String id,String source,String name,boolean guest,BooleanSupplier owner){
             this.app=app.getApplicationContext();
             this.session=session;this.body=body;this.contextId=id;this.source=source;
-            this.filename=name;this.owner=owner;
+            this.filename=name;this.guest=guest;this.owner=owner;
         }
     }
     static File directory(Context c,String id){
@@ -220,6 +221,10 @@ final class GeckoBrowserDownloads {
     }
     static void attach(Context c,Object session,String contextId,BooleanSupplier owner,
             java.util.function.Consumer<String> processFailure){
+        attach(c,session,contextId,false,owner,processFailure);
+    }
+    static void attach(Context c,Object session,String contextId,boolean guest,BooleanSupplier owner,
+            java.util.function.Consumer<String> processFailure){
         if(processFailure==null)throw new IllegalArgumentException("process_failure_listener");
         try{
             Class<?> delegate=Class.forName("org.mozilla.geckoview.GeckoSession$ContentDelegate");
@@ -258,7 +263,7 @@ final class GeckoBrowserDownloads {
                         startStage(c,contextId,UUID.randomUUID().toString(),rejected);
                         closeQuietly(body);return null;
                     }
-                    Transfer t=new Transfer(c,session,body,contextId,source,headerFileName(response),owner);
+                    Transfer t=new Transfer(c,session,body,contextId,source,headerFileName(response),guest,owner);
                     Transfer older;
                     synchronized(LOCK){
                         older=pending;
@@ -308,7 +313,7 @@ final class GeckoBrowserDownloads {
             if(pending==null||!pending.token.equals(token)||
                pending.cancelled.get()||!pending.owner.getAsBoolean()||
                retiredContexts.contains(pending.contextId))return null;
-            return new String[]{pending.filename,pending.source};
+            return new String[]{pending.filename,pending.source,Boolean.toString(pending.guest)};
         }
     }
     static void cancelSession(Object session){

@@ -16,6 +16,22 @@ final class GeckoDownloadResponsePolicy {
                 origin.getRawPath().length()>1;
         }catch(Exception malformed){return false;}
     }
+    /** Display an origin only; do not echo credentials, paths or URL parameters. */
+    static String displaySource(String source) {
+        if (source == null) return "未知网页来源";
+        boolean blob = localBlob(source);
+        try {
+            URI origin = new URI(blob ? source.substring(5) : source);
+            String scheme = origin.getScheme();
+            String host = origin.getHost();
+            if (host == null || origin.getRawUserInfo() != null ||
+                    !("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)))
+                return "未知网页来源";
+            return (blob ? "网页临时文件 · " : "") + scheme.toLowerCase(java.util.Locale.ROOT)
+                    + "://" + host + (origin.getPort()<0 ? "" : ":" + origin.getPort())
+                    + ("http".equalsIgnoreCase(scheme) ? "（未加密）" : "");
+        } catch (Exception invalid) { return "未知网页来源"; }
+    }
     static String reject(int status,String source,boolean hasBody){
         // Gecko's native blob stream can have no HTTP status at all.
         // Do not interpret an HTTP error or a missing stream as success.

@@ -113,6 +113,17 @@ final class AccountBrowserStore {
             }
         }
     }
+    /** Lookup for permission management; never initializes an unopened slot. */
+    static synchronized String savedContextId(Context c,String provider,int index){
+        if(index<0||index>=count(c,provider))return null;
+        SharedPreferences p=prefs(c);
+        String value=p.getString(provider+"."+index,null);
+        if(value==null)return null;
+        if(!AccountBrowserSlots.validContextId(value))
+            throw new IllegalStateException("invalid_stored_context");
+        assertUniqueOwner(p,provider,index,value);
+        return value;
+    }
     static synchronized String contextId(Context c,String provider,int index){
         if(index<0||index>=count(c,provider))
             throw new IllegalArgumentException("slot_index");

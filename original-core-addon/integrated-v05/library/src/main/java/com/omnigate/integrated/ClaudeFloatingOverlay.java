@@ -1386,7 +1386,7 @@ public final class ClaudeFloatingOverlay {
     private static void setMinimized(boolean value){
         if(root==null||manager==null)return;
         minimized=value;
-        FoxyProxyDiagnostics.tabActive(session,!value);
+        if(value)GeckoPlaybackPermissions.pageChanged(session);        FoxyProxyDiagnostics.tabActive(session,!value);
         // Minimized always returns IME ownership to the underlying app.
         // Expanded starts passive and only acquires focus on direct input.
         setOverlayFocusable(false);
@@ -1460,6 +1460,7 @@ public final class ClaudeFloatingOverlay {
     }
     private static void releaseSession(){
         Object old=session,visual=geckoView;
+        GeckoPlaybackPermissions.close(old);
         FoxyProxyDiagnostics.tabActive(old,false);
         if(pageProgress!=null)pageProgress.clear();
         if(app!=null)GeckoBrowserTransfers.cancelSession(app,old);
