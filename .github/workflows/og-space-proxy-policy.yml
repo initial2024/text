@@ -1,0 +1,30 @@
+name: OmniPaws isolated proxy policy (offline only)
+on:
+  push:
+    branches: [draft/omnipaws-space-proxy-policy]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test session ownership and endpoint policy without network
+        working-directory: original-core-addon/integrated-v05
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=library/src/main/java/com/omnigate/integrated
+          out="$(mktemp -d)"
+          javac -Xlint:all -Werror --release 17 -d "$out" \
+            "$src/AccountSpaceProxyGate.java" "$src/AccountSpaceLoopbackEndpoint.java" \
+            relay-tests/AccountSpaceProxyGateTest.java
+          java -ea -cp "$out" com.omnigate.integrated.AccountSpaceProxyGateTest
+          echo "GECKO_RUNTIME_ROUTE_VERIFICATION=NOT_RUN"
+          echo "APK_SIGN_OR_PUBLISH=NOT_REQUESTED"
