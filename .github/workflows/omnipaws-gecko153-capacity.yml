@@ -1,0 +1,123 @@
+name: OmniPaws Gecko 153 capacity only
+on:
+  push:
+    branches:
+      - probe/omnipaws-gecko153-20261216
+    paths:
+      - .github/workflows/omnipaws-gecko153-capacity.yml
+permissions: {}
+jobs:
+  capacity:
+    if: >-
+      github.repository == 'initial2024/text' &&
+      github.repository_id == '1436455233' &&
+      toJSON(github.event.repository.private) == 'false' &&
+      github.ref == 'refs/heads/probe/omnipaws-gecko153-20261216' &&
+      github.run_attempt == '1' &&
+      github.event.deleted == false &&
+      (github.event.created == true || github.event.before == '382a4d4cc58bcd63420c0fd0d27a31895d162e38')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Measure only (no checkout, install, cleanup, build or upload)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -IB - <<'PY'
+          import json, os, platform, re, subprocess
+          from pathlib import Path
+
+          GiB = 1 << 30
+          SDK = Path('/usr/local/lib/android/sdk')
+          EXTRA = {
+              'dotnet': '/usr/share/dotnet',
+              'ghcup': '/usr/local/.ghcup',
+              'swift': '/usr/share/swift',
+              'codeql': '/opt/hostedtoolcache/CodeQL',
+              'powershell': '/opt/microsoft/powershell',
+              'ndk27': str(SDK / 'ndk/27.3.13750724'),
+              'ndk30': str(SDK / 'ndk/30.0.16248370'),
+          }
+
+          def quota():
+              raw = Path('/proc/meminfo').read_text()
+              total = int(re.search(r'^MemTotal:\s+(\d+)', raw, re.M)[1]) * 1024
+              for file in ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']:
+                  try:
+                      cap = Path(file).read_text().strip()
+                      if cap.isdecimal():
+                          total = min(total, int(cap))
+                  except OSError:
+                      pass
+              return total
+
+          def extras(device):
+              valid = {}
+              for label, path in EXTRA.items():
+                  p = Path(path)
+                  try:
+                      if p.is_dir() and p.resolve(strict=True) == p and p.stat().st_dev == device and not p.is_mount():
+                          valid[path] = label
+                  except OSError:
+                      continue
+              measured = {}
+              if valid:
+                  try:
+                      x = subprocess.run(['/usr/bin/du', '-s', '-x', '-B1', '--', *valid],
+                                         capture_output=True, text=True, timeout=100,
+                                         env={'LANG': 'C', 'PATH': '/usr/bin:/bin'})
+                      for line in x.stdout.splitlines():
+                          size, sep, name = line.partition('\t')
+                          if sep and name in valid and size.isdecimal():
+                              measured[valid[name]] = int(size)
+                      complete = x.returncode == 0 and len(measured) == len(valid)
+                  except (OSError, subprocess.TimeoutExpired):
+                      complete = False
+              else:
+                  complete = True
+              return measured, complete
+
+          def decision(free, optional, ram, inodes):
+              if ram < 15 * GiB // 2 or inodes < 800000:
+                  return 'HOST_REVIEW'
+              if free >= 64 * GiB:
+                  return 'CAPACITY_ONLY'
+              if free + optional >= 64 * GiB:
+                  return 'ESTIMATE_ONLY'
+              if free + optional >= 30_000_000_000:
+                  return 'TIGHT_REVIEW'
+              return 'BELOW_GUIDANCE'
+
+          def main():
+              if (os.environ.get('RUNNER_ENVIRONMENT'), platform.machine(), platform.system()) != ('github-hosted', 'x86_64', 'Linux'):
+                  raise SystemExit('STOP: unexpected runner')
+              root = Path.cwd()
+              device = root.stat().st_dev
+              fs = os.statvfs(root)
+              free = fs.f_bavail * fs.f_frsize
+              ram = quota()
+              candidates, complete = extras(device)
+              paths = {
+                  'ndk_r29': 'ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/clang',
+                  'platform_37_0': 'platforms/android-37.0/android.jar',
+                  'build_tools_37': 'build-tools/37.0.0/aapt2',
+                  'cmdline_20': 'cmdline-tools/20.0/bin/sdkmanager',
+                  'adb': 'platform-tools/adb',
+                  'emulator': 'emulator/emulator',
+              }
+              present = {name: (SDK / path).is_file() for name, path in paths.items()}
+              jdk = os.environ.get('JAVA_HOME_17_X64', '')
+              present['jdk17_slot'] = bool(jdk and (Path(jdk) / 'bin/javac').is_file())
+              result = {
+                  'version': 1, 'arch': 'x64', 'workers_visible': len(os.sched_getaffinity(0)),
+                  'ram_mib': ram // 2**20, 'free_mib': free // 2**20, 'inodes': fs.f_favail,
+                  'metadata_mib_not_free': {k: n // 2**20 for k, n in candidates.items()},
+                  'du_complete_for_detected_dirs': complete, 'tool_files': present,
+                  'result': decision(free, sum(candidates.values()), ram, fs.f_favail),
+                  'built': False, 'released': False,
+              }
+              print('OMNI_GECKO_CAPACITY=' + json.dumps(result, sort_keys=True, separators=(',', ':')))
+
+          if __name__ == '__main__':
+              main()
+          PY
