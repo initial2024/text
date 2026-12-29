@@ -1,1 +1,7 @@
-package android.os; public class Looper {public static Looper getMainLooper(){return new Looper();}}
+package android.os;
+public class Looper {
+ private static final Looper MAIN=new Looper();
+ private static final Thread OWNER=Thread.currentThread();
+ public static Looper getMainLooper(){return MAIN;}
+ public static Looper myLooper(){return Thread.currentThread()==OWNER?MAIN:null;}
+}

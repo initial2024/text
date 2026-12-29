@@ -1,6 +1,7 @@
 package android.content;
 import java.util.*;
 public class SharedPreferences {
+ public boolean failCommit;
  public final Map<String,Object> data=new HashMap<>();
  public boolean contains(String k){return data.containsKey(k);}
  public int getInt(String k,int v){return (int)data.getOrDefault(k,v);}
@@ -18,6 +19,6 @@ public class SharedPreferences {
   public Editor putLong(String k,long v){changes.put(k,v);return this;}
   public Editor putBoolean(String k,boolean v){changes.put(k,v);return this;}
   public Editor remove(String k){changes.put(k,null);return this;}
-  public boolean commit(){changes.forEach((k,v)->{if(v==null)data.remove(k);else data.put(k,v);});return true;}
+  public boolean commit(){changes.forEach((k,v)->{if(v==null)data.remove(k);else data.put(k,v);});return !failCommit;}
  }
 }

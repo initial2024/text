@@ -17,7 +17,7 @@ import java.util.function.BooleanSupplier;
  * No cookies, background account activation, script injection or model API.
  *
  * An Android system picker supplies content:// URIs to this app first; after
- * explicit confirmation these URIs are passed to the Gecko-owned file input.
+ * explicit confirmation only verified private copies reach the Gecko file input.
  * Browser content may later upload the files when the user submits the form.
  */
 final class GeckoBrowserTransfers {
@@ -170,17 +170,21 @@ final class GeckoBrowserTransfers {
         }
         return r;
     }
-    static boolean isPending(String token){
-        synchronized(LOCK){return pending!=null&&pending.token.equals(token)&&
-            !pending.settled.get()&&pending.ownerCurrent.getAsBoolean();}
-    }
-    /** The pending Gecko context identity is checked again after copying. */
-    static String pendingContextId(String token){
+    static boolean isPending(String token){return pendingContextId(token)!=null;}
+    // Worker-side check only consults pending state, never a window or the
+    // registry. Cancellation can therefore interrupt a copy under the disk lock.
+    static boolean copying(String token,String id){
         synchronized(LOCK){
-            return pending!=null&&pending.token.equals(token)&&
-                !pending.settled.get()&&pending.ownerCurrent.getAsBoolean()
-                ?pending.contextId:null;
+            return pending!=null&&pending.token.equals(token)&&pending.contextId.equals(id)&&
+                !pending.settled.get();
         }
+    }
+    static String pendingContextId(String token){
+        Pending item;
+        synchronized(LOCK){item=pending;}
+        if(item==null||!item.token.equals(token)||item.settled.get()||
+            !item.ownerCurrent.getAsBoolean())return null;
+        return copying(token,item.contextId)?item.contextId:null;
     }
     /** Called exclusively from user-visible Android picker after confirmation. */
     /**
@@ -198,8 +202,10 @@ final class GeckoBrowserTransfers {
             // Gecko's FilePrompt must receive only a verified app-private
             // file:// batch, never an unresolvable SAF content:// URI.
             for(Uri uri:selected){
-                if(uri==null||!"file".equals(uri.getScheme()))
+                if(uri==null||!"file".equals(uri.getScheme())){
+                    settle(target,null,c,false);
                     return "FILE_STAGE_REQUIRED";
+                }
             }
         }
         return settle(target,selected,c,selected!=null&&selected.length>0);
@@ -223,17 +229,8 @@ final class GeckoBrowserTransfers {
                 // Browser receives only app-private, staged file URIs;
                 // the original selected content:// provider URIs are never
                 // sent into Gecko or stored across account contexts.
-                for(Uri uri:uris){
-                    if(uri==null||!"file".equals(uri.getScheme()))
-                        throw new SecurityException("file_uri_not_staged");
-                    java.io.File file=new java.io.File(uri.getPath());
-                    java.io.File root=new java.io.File(new java.io.File(
-                        c.getCacheDir(),"gecko_upload_stage"),p.contextId);
-                    String prefix=root.getCanonicalPath()+java.io.File.separator;
-                    if(!file.getCanonicalPath().startsWith(prefix)||
-                        !file.isFile()||java.nio.file.Files.isSymbolicLink(file.toPath()))
-                        throw new SecurityException("file_not_own_context");
-                }
+                GeckoUploadStaging.verifyHandoff(c,p.contextId,uris);
+                if(!p.ownerCurrent.getAsBoolean())throw new SecurityException("stale_file_prompt");
                 Class<?> promptClass=p.prompt.getClass();
                 if(uris.length==1){
                     response=promptClass.getMethod("confirm",Context.class,Uri.class)

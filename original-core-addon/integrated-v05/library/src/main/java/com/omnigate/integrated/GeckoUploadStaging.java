@@ -105,13 +105,42 @@ final class GeckoUploadStaging {
         }
     }
 
+    static void verifyHandoff(Context c,String id,Uri[] uris)throws IOException{
+        if(uris==null||uris.length<1||uris.length>8||retired(id))
+            throw new IOException("invalid_upload_batch");
+        File parent=root(c,id);
+        checkDirectory(parent);
+        File batch=null;
+        HashSet<String> names=new HashSet<>();
+        for(Uri uri:uris){
+            if(uri==null||!"file".equals(uri.getScheme())||uri.getPath()==null)
+                throw new IOException("upload_uri_invalid");
+            File file=new File(uri.getPath()),dir=file.getParentFile();
+            if(dir==null||!parent.equals(dir.getParentFile())||
+                !Uri.fromFile(file).equals(uri)||!names.add(file.getName()))
+                throw new IOException("upload_path_invalid");
+            checkDirectory(dir);
+            String name=dir.getName();
+            try{
+                if(name.length()!=36||!UUID.fromString(name).toString().equals(name))
+                    throw new IOException("upload_batch_invalid");
+            }catch(IllegalArgumentException bad){throw new IOException("upload_batch_invalid");}
+            if((batch!=null&&!batch.equals(dir))||!file.isFile()||Files.isSymbolicLink(file.toPath()))
+                throw new IOException("upload_batch_mismatch");
+            batch=dir;
+        }
+    }
+    private static void checkCopy(String id,java.util.function.BooleanSupplier copying)throws IOException{
+        if(retired(id)||!copying.getAsBoolean())throw new IOException("upload_cancelled");
+    }
     /** Called only from a background copy thread, never Gecko UI callback. */
-    static Batch stage(Context c,String id,Uri[] source,String[] names)throws IOException{
+    static Batch stage(Context c,String id,Uri[] source,String[] names,
+            java.util.function.BooleanSupplier copying)throws IOException{
         if(source==null||names==null||source.length<1||source.length>8||
             names.length!=source.length)
             throw new IOException("upload_file_count");
         synchronized(LOCK){
-            if(retiredGuests.contains(id))throw new IOException("upload_guest_closed");
+            checkCopy(id,copying);
             File parent=root(c,id);
             if(!parent.exists()&&!parent.mkdirs())
                 throw new IOException("upload_stage_root_create_failed");
@@ -124,7 +153,7 @@ final class GeckoUploadStaging {
             try{
                 HashSet<Uri> unique=new HashSet<>();
                 for(int i=0;i<source.length;i++){
-                    if(retiredGuests.contains(id))throw new IOException("upload_guest_closed");
+                    checkCopy(id,copying);
                     Uri uri=source[i];
                     if(uri==null||!"content".equals(uri.getScheme())||
                         !unique.add(uri))
@@ -139,6 +168,7 @@ final class GeckoUploadStaging {
                         int count,zeroReads=0;
                         long fileBytes=0;
                         while((count=in.read(buffer))!=-1){
+                            checkCopy(id,copying);
                             if(count==0){
                                 if(++zeroReads>100)throw new IOException("upload_stalled");
                                 continue;
@@ -156,6 +186,7 @@ final class GeckoUploadStaging {
                     }
                     result.uris[i]=Uri.fromFile(outFile);
                 }
+                checkCopy(id,copying);
                 return result;
             }catch(IOException|RuntimeException error){
                 try{deleteBatchFileTree(dir);}catch(IOException ignored){}

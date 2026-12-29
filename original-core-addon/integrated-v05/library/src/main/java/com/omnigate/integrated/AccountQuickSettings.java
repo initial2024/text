@@ -62,8 +62,12 @@ final class AccountQuickSettings {
                 "当前账号 · 独立密码管理中心",
                  "重置此空间全部网页权限（不清登录）"
             },(d,which)->{
-                if(owner!=null&&!AccountBrowserStore.owns(a,provider,slot,owner)){
-                    feedback(a,"空间登记已变化，请重新打开设置");return;
+                try{
+                    if(!java.util.Objects.equals(owner,AccountBrowserStore.savedContextId(a,provider,slot))){
+                        feedback(a,"空间登记已变化，请重新打开设置");return;
+                    }
+                }catch(RuntimeException invalid){
+                    feedback(a,"无法核对空间，请重新打开设置");return;
                 }
                 if(which==0)edit(a,provider,slot);
                 if(which==1)quota(a,provider,slot);

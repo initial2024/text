@@ -27,6 +27,12 @@ final class LocalContextUi {
         if(host==null||host.isFinishing()||host.isDestroyed()||
             !AccountBrowserSlots.supported(provider)||slot<0||
             slot>=AccountBrowserStore.count(host,provider))return;
+        final LocalContextLedger.Ticket[] owner=new LocalContextLedger.Ticket[1];
+        try{owner[0]=LocalContextLedger.open(host,provider,slot);}
+        catch(RuntimeException invalid){
+            Toast.makeText(host,"请先打开有效的账号空间，未创建新登记",Toast.LENGTH_LONG).show();
+            return;
+        }
         LinearLayout body=new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(host,16),dp(host,8),dp(host,16),dp(host,8));
@@ -50,6 +56,10 @@ final class LocalContextUi {
         contribute.setText("允许当前账号参与同服务商汇总（逐账号授权）");
         contribute.setChecked(LocalContextLedger.participates(host,provider,slot));
         body.addView(contribute);
+        // Turning off either prerequisite withdraws the local choice.
+        // Re-enabling a prerequisite never selects participation for the user.
+        enabled.setOnCheckedChangeListener((box,on)->{if(!on)contribute.setChecked(false);});
+        providerEnabled.setOnCheckedChangeListener((box,on)->{if(!on)contribute.setChecked(false);});
         TextView label=new TextView(host);
         label.setText("当前模型上下文上限（由你核实并填写，未知填 0）");
         body.addView(label);
@@ -63,6 +73,7 @@ final class LocalContextUi {
         snapshot.setChecked(true);
         body.addView(snapshot);
         EditText input=new EditText(host);
+        LocalProviderSummaryUi.protect(input);
         input.setSingleLine(false);
         input.setMinLines(3);
         input.setMaxLines(6);
@@ -90,8 +101,15 @@ final class LocalContextUi {
         providerSummary.setAllCaps(false);
         providerSummary.setText("同服务商 · 汇总本地数字 / 合并手动摘要");
         body.addView(providerSummary);
-        providerSummary.setOnClickListener(v->
-            LocalProviderSummaryUi.show(host,provider));
+        providerSummary.setOnClickListener(v->{
+            try{owner[0].check(host);}
+            catch(RuntimeException stale){
+                input.setText("");
+                Toast.makeText(host,"账号或授权已变化，请重新打开",Toast.LENGTH_LONG).show();
+                return;
+            }
+            LocalProviderSummaryUi.show(host,provider);
+        });
         Runnable redraw=()->{
             long used=LocalContextLedger.used(host,provider,slot);
             int max=LocalContextLedger.window(host,provider,slot);
@@ -161,18 +179,10 @@ final class LocalContextUi {
                         providerEnabled.setError("先开启服务商级汇总");
                         return;
                     }
-                    // No browser session, storage ID or cookie changes.
-                    LocalContextLedger.setEnabled(host,provider,slot,enabled.isChecked());
-                    LocalContextLedger.setProviderAggregationEnabled(
-                        host,provider,providerEnabled.isChecked());
-                    LocalContextLedger.setParticipates(host,provider,slot,
-                        enabled.isChecked()&&providerEnabled.isChecked()&&contribute.isChecked());
-                    LocalContextLedger.setWindow(host,provider,slot,maximum);
-                    if(input.length()>0){
-                        LocalContextLedger.record(host,provider,slot,
-                            input.getText(),snapshot.isChecked());
-                        input.setText(""); // release plaintext from UI
-                    }
+                    owner[0]=LocalContextLedger.save(host,owner[0],enabled.isChecked(),
+                        providerEnabled.isChecked(),contribute.isChecked(),maximum,
+                        input.length()>0?input.getText():null,snapshot.isChecked());
+                    input.setText("");
                     redraw.run();
                     if(enabled.isChecked()&&LocalContextEstimator.warningPercent(
                         LocalContextLedger.used(host,provider,slot),
@@ -182,13 +192,14 @@ final class LocalContextUi {
                 }catch(NumberFormatException bad){
                     limit.setError("上下文窗口不是有效整数");
                 }catch(RuntimeException failed){
+                    input.setText("");dialog.dismiss();
                     Toast.makeText(host,
-                        "保存失败："+failed.getClass().getSimpleName(),
+                        "保存未确认，请重新核对账号及汇总授权。写入失败时将暂停该平台汇总",
                         Toast.LENGTH_LONG).show();
                 }
             });
         });
         dialog.setOnDismissListener(d->input.setText(""));
-        dialog.show();
+        LocalProviderSummaryUi.secure(dialog);
     }
 }

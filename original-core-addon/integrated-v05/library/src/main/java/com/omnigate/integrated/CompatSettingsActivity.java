@@ -87,7 +87,8 @@ public final class CompatSettingsActivity extends Activity {
         }
         String provider=getIntent().getStringExtra("vault_provider");
         int slot=getIntent().getIntExtra("vault_slot",-1);
-        if(provider!=null&&slot>=0)root.post(()->LocalPasswordCenter.show(this,provider,slot));
+        String expected=getIntent().getStringExtra("vault_expected_owner");
+        if(provider!=null&&slot>=0)root.post(()->LocalPasswordCenter.show(this,provider,slot,expected));
         return true;
     }
     private static final int PICK_DOCUMENT = 556;

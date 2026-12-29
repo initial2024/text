@@ -180,7 +180,7 @@ public final class ClaudeFloatingOverlay {
         }
         Object nextView=null;
         try{
-            String id=AccountBrowserStore.contextId(host,provider,slot);
+            String id=AccountBrowserStore.savedContextId(host,provider,slot);
             GeckoLiveWindowHandoff.verify(existing,id);
             if(!showing())create(host.getApplicationContext());
             if(minimized)setMinimized(false);
@@ -209,7 +209,7 @@ public final class ClaudeFloatingOverlay {
             caption.setText(provider.toUpperCase(java.util.Locale.ROOT)+" · 原网页未刷新");
             followUploadNavigation(existing,Class.forName("org.mozilla.geckoview.GeckoSession"),slot);
             GeckoSelectionControls.overlay(existing,account,
-                ()->GeckoLiveWindowHandoff.owns(existing),
+                new BrowserSessionOwner(app,provider,slot,id,false,()->GeckoLiveWindowHandoff.owns(existing)),
                 ()->setOverlayFocusable(true));
             // Do not navigate, create a session, change context ID, or use
             // this method to copy cookies into another Android user/profile.
@@ -1144,19 +1144,18 @@ public final class ClaudeFloatingOverlay {
         // Refuse default/shared Gecko mode before any page is loaded.
         Object effective=sessionClass.getMethod("getSettings").invoke(created);
         if(!id.equals(effective.getClass().getMethod("getContextId").invoke(effective))
-                ||Boolean.TRUE.equals(effective.getClass()
+                ||!Boolean.FALSE.equals(effective.getClass()
                     .getMethod("getUsePrivateMode").invoke(effective)))
             throw new IllegalStateException("overlay_gecko_context_owner_mismatch");
         session=created;
         GeckoPageTranslate.prepareSession(created);
         sessionClass.getMethod("open",runtimeClass).invoke(created,runtime);
         followUploadNavigation(created,sessionClass,slot);
-        GeckoBrowserTransfers.attachFilePrompt(app,created,id,
+        BrowserSessionOwner scoped=new BrowserSessionOwner(app,selectedProvider,slot,id,false,
             ()->GeckoLiveWindowHandoff.owns(created));
-        GeckoScopedPermissionGate.install(app,created,id,
-            ()->GeckoLiveWindowHandoff.owns(created));
-        GeckoBrowserDownloads.attach(app,created,id,
-            ()->GeckoLiveWindowHandoff.owns(created),
+        GeckoBrowserTransfers.attachFilePrompt(app,created,id,scoped);
+        GeckoScopedPermissionGate.install(app,created,id,scoped);
+        GeckoBrowserDownloads.attach(app,created,id,scoped,
             event->{
                 if(session!=created||!showing())return;
                 contentProcessTerminated=true;
@@ -1180,8 +1179,7 @@ public final class ClaudeFloatingOverlay {
         viewport.addView((View)visual,0,new FrameLayout.LayoutParams(-1,-1));
         // Native Gecko selection actions remain scoped to this one session.
         // No DOM extraction, injected JS or silent clipboard read.
-        GeckoSelectionControls.overlay(created,account,
-            ()->GeckoLiveWindowHandoff.owns(created),
+        GeckoSelectionControls.overlay(created,account,scoped,
             ()->setOverlayFocusable(true));
         AccountBrowserStore.select(app,selectedProvider,slot);
         selected=slot;

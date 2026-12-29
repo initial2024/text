@@ -364,7 +364,7 @@ final class IsolatedGeckoBrowser {
         IsolatedGeckoBrowser target=null;
         boolean moved=false;
         try{
-            String id=AccountBrowserStore.contextId(host,provider,slot);
+            String id=AccountBrowserStore.savedContextId(host,provider,slot);
             GeckoLiveWindowHandoff.verify(existingSession,id);
             Object runtime=existingRuntime();
             if(!GeckoEmptyLoginStorage.verified(runtime))return false;
@@ -385,19 +385,19 @@ final class IsolatedGeckoBrowser {
             target.passwordRuntime=runtime;
             // Restore Android native ActionMode after overlay's temporary
             // selection menu. Same GeckoSession, no URL reload.
-            GeckoSelectionControls.fullPage(existingSession,host,(View)newView,
+            BrowserSessionOwner scoped=new BrowserSessionOwner(host,provider,slot,id,false,
                 ()->ownsLiveSession(existingSession));
+            GeckoSelectionControls.fullPage(existingSession,host,(View)newView,scoped);
             activeBrowser=target;
             GeckoPlaybackPermissions.close(existingSession);
-            GeckoScopedPermissionGate.install(host,existingSession,id,
-                ()->ownsLiveSession(existingSession));
+            GeckoScopedPermissionGate.install(host,existingSession,id,scoped);
             target.followCurrentLocation(existingSession,
                 Class.forName("org.mozilla.geckoview.GeckoSession"),slot);
             target.followClaudePageProgress(existingSession,
                 Class.forName("org.mozilla.geckoview.GeckoSession"));
             final IsolatedGeckoBrowser owner=target;
             GeckoVaultFormHint.install(existingSession,()->owner.committedPasswordPage,
-                ()->owner.session==existingSession&&ownsLiveSession(existingSession),
+                ()->owner.session==existingSession&&scoped.getAsBoolean(),
                 hint->owner.state.setText(hint),()->(View)owner.geckoView,
                 owner::generateForPage,owner::fillSavedForPage);
             target.renderTabs();
@@ -970,6 +970,17 @@ final class IsolatedGeckoBrowser {
             }).show();
     }
 
+    // Re-read both ends of the binding. A slot may have been replaced
+    // since the view opened. Looking it up alone could select a new vault.
+    private String verifiedPageOwner(Object page,int slot){
+        if(guestWindow||page==null||session!=page||selected!=slot||!ownsLiveSession(page))return null;
+        try{
+            String id=AccountBrowserStore.savedContextId(host,provider,slot);
+            GeckoLiveWindowHandoff.verify(page,id);
+            return id;
+        }catch(Exception unavailable){return null;}
+    }
+
     private void showDownloads(){
         if(session==null||guestWindow&&!ownsGuestContext(guestContextId)||!guestWindow&&selected<0){
             state.setText("当前空间尚未打开文件管理");return;
@@ -980,7 +991,7 @@ final class IsolatedGeckoBrowser {
             intent.putExtra(GeckoDownloadManagerActivity.EXTRA_GUEST,true);
         }else{
             try{
-                String ownerId=AccountBrowserStore.savedContextId(host,provider,selected);
+                String ownerId=verifiedPageOwner(session,selected);
                 if(ownerId==null){state.setText("请先核对空间登记");return;}
                 GeckoDownloadManagerActivity.bind(intent,provider,selected,ownerId);
             }catch(RuntimeException invalid){state.setText("请先核对空间登记");return;}
@@ -994,12 +1005,13 @@ final class IsolatedGeckoBrowser {
         final long epoch=passwordPageEpoch;
         if(guestWindow||owner==null||slot<0||committedPasswordPage==null||
             !GeckoEmptyLoginStorage.verified(passwordRuntime))return;
-        final String id=AccountBrowserStore.contextId(host,provider,slot);
+        final String id=verifiedPageOwner(owner,slot);
+        if(id==null){state.setText("网页与账号登记不一致，请重新打开");return;}
         LocalPasswordCenter.requestNativeFill(host,provider,slot,id,owner,()->committedPasswordPage,()->{
             try{return !guestWindow&&selected==slot&&session==owner&&
                 passwordPageEpoch==epoch&&ownsLiveSession(owner)&&
                 GeckoEmptyLoginStorage.verified(passwordRuntime)&&
-                id.equals(AccountBrowserStore.contextId(host,provider,slot));}
+                id.equals(verifiedPageOwner(owner,slot));}
             catch(RuntimeException rejected){return false;}
         },()->dialog.isShowing()&&dialog.getWindow()!=null&&
             dialog.getWindow().getDecorView().hasWindowFocus());
@@ -1011,12 +1023,13 @@ final class IsolatedGeckoBrowser {
         if(guestWindow||owner==null||slot<0||committedPasswordPage==null){
             PasswordGeneratorUi.show(host,null);return;
         }
-        final String id=AccountBrowserStore.contextId(host,provider,slot);
+        final String id=verifiedPageOwner(owner,slot);
+        if(id==null){state.setText("网页与账号登记不一致，请重新打开");return;}
         GeckoNewPasswordFill.show(host,owner,()->committedPasswordPage,()->{
             try{return !guestWindow&&selected==slot&&session==owner&&
                 passwordPageEpoch==epoch&&ownsLiveSession(owner)&&
                 GeckoEmptyLoginStorage.verified(passwordRuntime)&&
-                id.equals(AccountBrowserStore.contextId(host,provider,slot));}
+                id.equals(verifiedPageOwner(owner,slot));}
             catch(RuntimeException e){return false;}
         });
     }
@@ -1813,16 +1826,18 @@ final class IsolatedGeckoBrowser {
             geckoView=visual;
             viewClass.getMethod("setSession",sessionClass).invoke(visual,created);
             display.addView((View)visual,0,new FrameLayout.LayoutParams(-1,-1));
+            BrowserSessionOwner scoped=new BrowserSessionOwner(host,provider,index,id,guestWindow,
+                ()->GeckoLiveWindowHandoff.owns(created));
             GeckoSelectionControls.fullPage(created,host,(View)visual,
-                ()->ownsLiveSession(created));
+                ()->ownsLiveSession(created)&&scoped.getAsBoolean());
             followCurrentLocation(created,sessionClass,index);
             followClaudePageProgress(created,sessionClass);
             if(!guestWindow)GeckoVaultFormHint.install(created,()->committedPasswordPage,
-                ()->session==created&&selected==index&&ownsLiveSession(created),
+                ()->session==created&&selected==index&&ownsLiveSession(created)&&scoped.getAsBoolean(),
                 hint->state.setText(hint),()->(View)geckoView,
                 this::generateForPage,this::fillSavedForPage);
             GeckoBrowserTransfers.attachFilePrompt(host,created,id,
-                ()->GeckoLiveWindowHandoff.owns(created),guestWindow?null:prompt->{
+                scoped,guestWindow?null:prompt->{
                     final long epoch=passwordPageEpoch;
                     if(session!=created||selected!=index||committedPasswordPage==null||
                         !GeckoEmptyLoginStorage.verified(passwordRuntime)||
@@ -1831,14 +1846,12 @@ final class IsolatedGeckoBrowser {
                     LocalPasswordCenter.offerNativeSave(host,provider,index,id,committedPasswordPage,prompt,()->{
                         try{return session==created&&selected==index&&ownsLiveSession(created)&&
                             passwordPageEpoch==epoch&&GeckoEmptyLoginStorage.verified(passwordRuntime)&&
-                            id.equals(AccountBrowserStore.contextId(host,provider,index));}
+                            id.equals(verifiedPageOwner(created,index));}
                         catch(RuntimeException rejected){return false;}
                     });
                 });
-            GeckoScopedPermissionGate.install(host,created,id,guestWindow,
-                ()->GeckoLiveWindowHandoff.owns(created));
-            GeckoBrowserDownloads.attach(host,created,id,guestWindow,
-                ()->GeckoLiveWindowHandoff.owns(created),
+            GeckoScopedPermissionGate.install(host,created,id,guestWindow,scoped);
+            GeckoBrowserDownloads.attach(host,created,id,guestWindow,scoped,
                 event->{
                     if(session!=created||!dialog.isShowing())return;
                     contentProcessTerminated=true;

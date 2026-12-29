@@ -47,11 +47,8 @@ final class LocalPasswordCenter {
     private static String existing(Context c,String p,int slot){
         if(!AccountBrowserSlots.supported(p)||slot<0||slot>=AccountBrowserStore.count(c,p))
             throw new IllegalArgumentException("invalid_owner");
-        String id=c.getApplicationContext().getSharedPreferences(
-            "omnigate_isolated_accounts_v1",Context.MODE_PRIVATE).getString(p+"."+slot,null);
+        String id=AccountBrowserStore.savedContextId(c,p,slot);
         if(!AccountBrowserSlots.validContextId(id))throw new IllegalStateException("uninitialized");
-        // Read-only lookup first; existing value must pass the registry uniqueness check.
-        if(!id.equals(AccountBrowserStore.contextId(c,p,slot)))throw new IllegalStateException("owner_changed");
         return id;
     }
     private static boolean same(Activity a,String p,int slot,String id){
@@ -363,29 +360,37 @@ final class LocalPasswordCenter {
         if(!ready(a))return;
         android.content.Intent i=new android.content.Intent(a,CompatSettingsActivity.class);
         i.putExtra(CompatSettingsActivity.EXTRA_PASSWORD_MODE,true);
-        if(provider!=null){i.putExtra("vault_provider",provider);i.putExtra("vault_slot",slot);}
+        if(provider!=null){
+            try{i.putExtra("vault_expected_owner",existing(a,provider,slot));}
+            catch(RuntimeException invalid){msg(a,"请先核对或打开账号空间");return;}
+            i.putExtra("vault_provider",provider);i.putExtra("vault_slot",slot);
+        }
         a.startActivity(i);
     }
     static void pick(Activity a){
         if(!ready(a))return;
         ArrayList<String> labels=new ArrayList<>(),providers=new ArrayList<>();
         ArrayList<Integer> slots=new ArrayList<>();
+        ArrayList<String> owners=new ArrayList<>();
         try{
             for(String p:AccountBrowserSlots.PROVIDERS)
                 for(int i=0;i<AccountBrowserStore.count(a,p);i++){
                     // Never initialize unused slots merely by opening this menu.
-                    try{existing(a,p,i);}catch(Exception invalid){continue;}
+                    try{owners.add(existing(a,p,i));}catch(Exception invalid){continue;}
                     labels.add(p+" · "+AccountMetadataStore.name(a,p,i));providers.add(p);slots.add(i);
                 }
         }catch(Exception e){msg(a,"账号登记不可用");return;}
         if(labels.isEmpty()){msg(a,"请先打开一个正式账号空间；访客不保存密码");return;}
         new AlertDialog.Builder(a).setTitle("密码管理中心 · 选择账号空间")
-            .setItems(labels.toArray(new String[0]),(d,i)->show(a,providers.get(i),slots.get(i)))
+            .setItems(labels.toArray(new String[0]),(d,i)->show(a,providers.get(i),slots.get(i),owners.get(i)))
             .setNegativeButton("取消",null).show();
     }
-    static void show(Activity a,String p,int slot){
+    static void show(Activity a,String p,int slot,String id){
+        if(id==null||!same(a,p,slot,id)){
+            if(ready(a))msg(a,"空间登记已变化，请重新选择密码库");
+            return;
+        }
         try{
-            String id=existing(a,p,slot);
             auth(a,p,slot,id,()->list(a,p,slot,id));
         }catch(Exception e){if(ready(a))msg(a,"请先初始化此账号空间");}
     }

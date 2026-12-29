@@ -310,9 +310,14 @@ final class GeckoBrowserDownloads {
         synchronized(LOCK){return retiredContexts.contains(contextId);}
     }
     static String[] pendingInfo(String token){
+        Transfer checked;
+        synchronized(LOCK){checked=pending;}
+        // No registry lookup under the transfer lock: account removal takes
+        // the registry lock before it cancels pending file operations.
+        if(checked==null||!checked.token.equals(token))return null;
+        if(!checked.owner.getAsBoolean()){cancel(token);return null;}
         synchronized(LOCK){
-            if(pending==null||!pending.token.equals(token)||
-               pending.cancelled.get()||!pending.owner.getAsBoolean()||
+            if(pending!=checked||pending.cancelled.get()||
                retiredContexts.contains(pending.contextId))return null;
             return new String[]{pending.filename,pending.source,Boolean.toString(pending.guest)};
         }
@@ -344,10 +349,12 @@ final class GeckoBrowserDownloads {
     }
     static boolean accept(Context c,String token){
         Transfer t;
+        synchronized(LOCK){t=pending;}
+        if(t==null||!t.token.equals(token))return false;
+        if(!t.owner.getAsBoolean()){cancel(token);return false;}
         synchronized(LOCK){
-            t=pending!=null&&pending.token.equals(token)?pending:null;
-            if(t==null||retiredContexts.contains(t.contextId)||
-               !t.owner.getAsBoolean()||!t.taken.compareAndSet(false,true))
+            if(pending!=t||t.cancelled.get()||retiredContexts.contains(t.contextId)||
+               !t.taken.compareAndSet(false,true))
                 return false;
             pending=null;
             // One accepted stream at a time. Never let a second account
@@ -538,8 +545,16 @@ final class GeckoBrowserDownloads {
             byte[] buffer=new byte[16384];
             try(FileOutputStream out=new FileOutputStream(temporary)){
                 int read;
+                long checkpoint=0;
                 while((read=in.read(buffer))!=-1){
-                    if(t.cancelled.get()||!t.owner.getAsBoolean())
+                    boolean live;
+                    if(t.owner instanceof BrowserSessionOwner&&total<checkpoint)
+                        live=((BrowserSessionOwner)t.owner).liveOnly();
+                    else{
+                        live=t.owner.getAsBoolean();
+                        checkpoint=total+1024*1024;
+                    }
+                    if(t.cancelled.get()||!live)
                         throw new IOException("download_cancelled_on_session_close");
                     if(read==0)continue;
                     if(total>MAX_DOWNLOAD-read||prior+total>MAX_CONTEXT_TOTAL-read)
@@ -548,12 +563,16 @@ final class GeckoBrowserDownloads {
                 }
                 out.getFD().sync();
             }
-            synchronized(LOCK){
-                if(t.cancelled.get()||!t.owner.getAsBoolean()||
-                    retiredContexts.contains(t.contextId))
-                    throw new IOException("download_session_ended");
-                if(!temporary.renameTo(finalFile))
-                    throw new IOException("download_rename_failed");
+            // Match the erase path's lock order. Slot rotation must not
+            // occur between the final ownership check and publication.
+            synchronized(AccountBrowserStore.class){
+                if(!t.owner.getAsBoolean())throw new IOException("download_session_ended");
+                synchronized(LOCK){
+                    if(t.cancelled.get()||active!=t||retiredContexts.contains(t.contextId))
+                        throw new IOException("download_session_ended");
+                    if(finalFile.exists()||!temporary.renameTo(finalFile))
+                        throw new IOException("download_rename_failed");
+                }
             }
             temporary=null;
             noteStage(app,t.contextId,t.token,"SAVED");

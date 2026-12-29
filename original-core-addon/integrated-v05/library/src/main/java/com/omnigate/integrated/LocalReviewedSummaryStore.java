@@ -23,12 +23,6 @@ final class LocalReviewedSummaryStore {
     private static final String FILE="omnigate_manual_summary_ciphertext_v1";
     static final int MAX_CHARS=8000;
     private LocalReviewedSummaryStore(){}
-    private static String context(Context c,String provider,int slot){
-        if(!AccountBrowserSlots.supported(provider)||slot<0||
-            slot>=AccountBrowserStore.count(c,provider))
-            throw new IllegalArgumentException("invalid_summary_owner");
-        return AccountBrowserStore.contextId(c,provider,slot);
-    }
     private static SharedPreferences prefs(Context c){
         return c.getApplicationContext().getSharedPreferences(FILE,Context.MODE_PRIVATE);
     }
@@ -53,17 +47,17 @@ final class LocalReviewedSummaryStore {
             .setKeySize(256).build());
         return gen.generateKey();
     }
-    static synchronized boolean hasSaved(Context c,String provider,int slot){
-        return prefs(c).contains(storageKey(context(c,provider,slot)));
+    static synchronized boolean hasSaved(Context c,LocalContextLedger.Ticket owner){
+        owner.checkSummary(c);
+        return prefs(c).contains(storageKey(owner.id));
     }
-    static synchronized void save(Context c,String provider,int slot,String reviewed)
+    static synchronized void save(Context c,LocalContextLedger.Ticket owner,String reviewed)
             throws Exception{
-        if(!LocalContextLedger.enabled(c,provider,slot))
-            throw new IllegalStateException("context_statistics_not_enabled");
+        owner.checkSummary(c);
         if(reviewed==null||reviewed.trim().length()==0||
             reviewed.length()>MAX_CHARS)
             throw new IllegalArgumentException("manual_reviewed_summary_length");
-        String id=context(c,provider,slot);
+        String id=owner.id,provider=owner.provider;
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE,key());
         cipher.updateAAD(associatedData(provider,id));
@@ -75,13 +69,16 @@ final class LocalReviewedSummaryStore {
         byte[] record=new byte[iv.length+ciphertext.length];
         System.arraycopy(iv,0,record,0,iv.length);
         System.arraycopy(ciphertext,0,record,iv.length,ciphertext.length);
-        // A single atomic update; previous summary stays intact on failure.
-        if(!prefs(c).edit().putString(storageKey(id),
-                Base64.encodeToString(record,Base64.NO_WRAP)).commit())
-            throw new IllegalStateException("encrypted_summary_save_failed");
+        synchronized(AccountBrowserStore.class){
+            owner.checkSummary(c);
+            if(!prefs(c).edit().putString(storageKey(id),
+                    Base64.encodeToString(record,Base64.NO_WRAP)).commit())
+                throw new IllegalStateException("encrypted_summary_save_failed");
+        }
     }
-    static synchronized String read(Context c,String provider,int slot)throws Exception{
-        String id=context(c,provider,slot);
+    static synchronized String read(Context c,LocalContextLedger.Ticket owner)throws Exception{
+        owner.checkSummary(c);
+        String id=owner.id,provider=owner.provider;
         String saved=prefs(c).getString(storageKey(id),null);
         if(saved==null)return "";
         byte[] record=Base64.decode(saved,Base64.DEFAULT);
@@ -95,11 +92,14 @@ final class LocalReviewedSummaryStore {
         String plain=new String(cipher.doFinal(ciphertext),StandardCharsets.UTF_8);
         if(plain.length()>MAX_CHARS)
             throw new IllegalStateException("decrypted_summary_length");
+        owner.checkSummary(c);
         return plain;
     }
-    static synchronized void erase(Context c,String provider,int slot){
-        String id=context(c,provider,slot);
-        if(!prefs(c).edit().remove(storageKey(id)).commit())
-            throw new IllegalStateException("encrypted_summary_delete_failed");
+    static synchronized void erase(Context c,LocalContextLedger.Ticket owner){
+        synchronized(AccountBrowserStore.class){
+            owner.checkSummary(c);
+            if(!prefs(c).edit().remove(storageKey(owner.id)).commit())
+                throw new IllegalStateException("encrypted_summary_delete_failed");
+        }
     }
 }

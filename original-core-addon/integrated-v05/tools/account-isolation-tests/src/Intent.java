@@ -7,6 +7,7 @@ public class Intent {
  public Intent(Context c,Class<?> t){}
  public Intent(String act){}
  public void putExtra(String k,String v){m.put(k,v);}
+ public void putExtra(String k,String[] v){m.put(k,v);}
  public void putExtra(String k,boolean v){m.put(k,v);}
  public void putExtra(String k,int v){m.put(k,v);}
  public String getStringExtra(String k){return (String)m.get(k);}

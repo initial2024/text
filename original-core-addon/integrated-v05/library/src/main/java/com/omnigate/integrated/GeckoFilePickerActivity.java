@@ -143,7 +143,8 @@ public final class GeckoFilePickerActivity extends Activity {
                 GeckoUploadStaging.Batch batch=null;
                 String error=null;
                 try{
-                    batch=GeckoUploadStaging.stage(getApplicationContext(),id,source,names);
+                    batch=GeckoUploadStaging.stage(getApplicationContext(),id,source,names,
+                        ()->GeckoBrowserTransfers.copying(token,id));
                 }catch(Exception failure){
                     error=SafFileSizeBounds.safeFailureLabel(failure);
                 }
@@ -164,6 +165,7 @@ public final class GeckoFilePickerActivity extends Activity {
                     }
                     if(!id.equals(GeckoBrowserTransfers.pendingContextId(token))){
                         GeckoUploadStaging.discard(result);
+                        GeckoBrowserTransfers.finish(token,this,null);
                         completed=true;
                         showFailure("FILE_PROMPT_EXPIRED_OR_ACCOUNT_CHANGED");
                         return;

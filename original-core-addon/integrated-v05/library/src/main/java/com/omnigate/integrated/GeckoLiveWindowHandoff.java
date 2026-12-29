@@ -27,7 +27,7 @@ final class GeckoLiveWindowHandoff {
         if(settings==null||
             !expectedContext.equals(settings.getClass()
                 .getMethod("getContextId").invoke(settings))||
-            Boolean.TRUE.equals(settings.getClass()
+            !Boolean.FALSE.equals(settings.getClass()
                 .getMethod("getUsePrivateMode").invoke(settings)))
             throw new IllegalStateException("live_gecko_context_mismatch");
     }

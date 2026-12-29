@@ -22,11 +22,14 @@ browser=read("IsolatedGeckoBrowser.java")
 profiles=read("AndroidProfileSafetyCenter.java")
 nav=read("GeckoAccountNavigationGuard.java")
 for expected in (
-    '"context."+AccountBrowserStore.contextId',
+    'AccountBrowserStore.savedContextId(c,provider,i)',
+    'if(id==null)throw new IllegalStateException("unopened_slot")',
     '".enabled",false)', '".aggregate",false)',
     'enable_account_statistics_first',
     'enable_provider_aggregation_first',
-    'putBoolean("context."+id+".include_provider",false)',
+    'if(!value)e.putBoolean(k+".include_provider",false)',
+    'version(p,k+".join_epoch")==version(p,group(provider)+".epoch")',
+    'e.putLong(g+".epoch",Math.addExact(version(p,g+".epoch"),1L))',
     'return java.util.Collections.emptyList()',
     'if(id==null)continue',
 ):
@@ -39,7 +42,10 @@ assert 'input.onTextContextMenuItem(android.R.id.paste)' in ui
 assert 'field.onTextContextMenuItem(android.R.id.paste)' in merged
 assert 'addressInput.onTextContextMenuItem(android.R.id.paste)' in browser
 assert 'url.onTextContextMenuItem(android.R.id.paste)' in overlay
-assert 'setSelectionActionDelegate' in copy and 'BasicSelectionActionDelegate' in copy
+assert 'setSelectionActionDelegate' in copy and 'getSelectionActionDelegate' in copy
+assert 'overlay(owned,anchor,owner,()->{});' in copy
+assert 'onShowClipboardPermissionRequest' in copy and 'getMethod("deny")' in copy
+assert 'active[0]!=popup' in copy and '!anchor.hasWindowFocus()||!owner.getAsBoolean()' in copy
 assert 'isActionAvailable' in copy and 'getMethod("execute",String.class)' in copy
 assert 'getField("text")' not in copy
 assert 'getPrimaryClip' not in copy
@@ -60,7 +66,12 @@ assert 'getText().toString()' in merged # user-initiated review
 assert 'setOnDismissListener' in merged and 'field.setText("")' in merged
 assert 'providerAggregationEnabled(a,provider)' in merged
 
+assert 'AccountBrowserStore.contextId(' not in ledger+crypto
+assert 'owner.checkSummary(c)' in crypto and 'LocalContextLedger.current(a,provider,participants)' in merged
+assert 'android.content.extra.IS_SENSITIVE' in merged and 'FLAG_SECURE' in merged
+assert 'LocalContextLedger.save(host,owner[0]' in ui
 stubs = {
+"android/util/Log.java":"package android.util; public class Log{public static int w(String a,String b){return 0;}}",
 "android/content/SharedPreferences.java":r'''
 package android.content;
 public interface SharedPreferences {

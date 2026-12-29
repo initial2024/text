@@ -16,7 +16,11 @@ for required in ("getAutofillSession","getFocused","getDomain","getHint","getAtt
     assert required in n, required
 for forbidden in ('getValue','evaluateJavascript','ClipboardManager','onLoginFetch','getCookies','getPassword'):
     assert forbidden not in n, forbidden
-assert "passwordPageEpoch==epoch" in b and "id.equals(AccountBrowserStore.contextId(host,provider,slot))" in b
+assert "passwordPageEpoch==epoch" in b and b.count("id.equals(verifiedPageOwner(owner,slot))")==2
+assert "id.equals(verifiedPageOwner(created,index))" in b
+owner=b.split("private String verifiedPageOwner(",1)[1].split("private void showDownloads()",1)[0]
+assert "AccountBrowserStore.savedContextId(host,provider,slot)" in owner and "GeckoLiveWindowHandoff.verify(page,id)" in owner
+assert "session!=page" in owner and "selected!=slot" in owner and "!ownsLiveSession(page)" in owner
 assert '"onLoginSave".equals(callback)' in t and '"onLoginSelect".equals(callback)' in t
 print("OGDOWNLOAD14_OWNER_AND_APPROVAL_SOURCE=PASS")
 print("OGVAULT14_NATIVE_FORM_GATE_SOURCE=PASS")

@@ -83,8 +83,21 @@ final class LocalProviderSummaryUi {
         return out.toString();
     }
 
-    private static void copyAfterReview(Activity a,String text){
+    static void protect(EditText input){
+        input.setSaveEnabled(false);
+        input.setFreezesText(false);
+        input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        input.setImeOptions(input.getImeOptions()|android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        input.setFilterTouchesWhenObscured(true);
+    }
+    static void secure(AlertDialog dialog){
+        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+    }
+    private static void copyAfterReview(Activity a,String provider,
+            List<LocalContextLedger.Contribution> participants,String text){
         EditText preview=new EditText(a);
+        protect(preview);
         preview.setText(text);
         preview.setSingleLine(false);
         preview.setMinLines(8);
@@ -102,6 +115,10 @@ final class LocalProviderSummaryUi {
             .setPositiveButton("仅复制当前审核内容",null).create();
         dialog.setOnShowListener(ignored->dialog.getButton(
             AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                if(a.isDestroyed()||a.isFinishing()||!LocalContextLedger.current(a,provider,participants)){
+                    preview.setText("");dialog.dismiss();
+                    message(a,"参与账号或授权已变化，已取消复制");return;
+                }
                 String edited=preview.getText().toString();
                 if(edited.isEmpty()||edited.length()>COMBINED_LIMIT+1500||
                     looksSensitive(edited)){
@@ -112,8 +129,11 @@ final class LocalProviderSummaryUi {
                     ClipboardManager cb=(ClipboardManager)a.getSystemService(
                         Context.CLIPBOARD_SERVICE);
                     if(cb==null)throw new IllegalStateException("clipboard_unavailable");
-                    cb.setPrimaryClip(ClipData.newPlainText(
-                        "用户审核的多账号交接材料",edited));
+                    ClipData clip=ClipData.newPlainText("用户审核的多账号交接材料",edited);
+                    android.os.PersistableBundle flags=new android.os.PersistableBundle();
+                    flags.putBoolean("android.content.extra.IS_SENSITIVE",true);
+                    clip.getDescription().setExtras(flags);
+                    cb.setPrimaryClip(clip);
                     dialog.dismiss();
                     message(a,"已复制；请自行粘贴并发送，未自动调用模型");
                 }catch(RuntimeException denied){
@@ -121,7 +141,7 @@ final class LocalProviderSummaryUi {
                 }
             }));
         dialog.setOnDismissListener(d->preview.setText(""));
-        dialog.show();
+        secure(dialog);
     }
 
     static void show(Activity a,String provider){
@@ -155,7 +175,7 @@ final class LocalProviderSummaryUi {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(a,14),dp(a,10),dp(a,14),dp(a,10));
         TextView intro=new TextView(a);
-        long total=LocalContextLedger.combinedEstimate(a,provider);
+        long total=LocalContextLedger.total(participants);
         intro.setText("仅本系统用户/工作资料内的 "+participants.size()+
             " 个授权账号参与。人工累计估算 "+total+
             " tokens；注意这只是不同会话的数字之和，不是共享上下文窗口"+
@@ -166,15 +186,19 @@ final class LocalProviderSummaryUi {
         List<Integer> slotIds=new ArrayList<>();
         List<EditText> fields=new ArrayList<>();
         for(LocalContextLedger.Contribution p:participants){
+            final boolean hasSaved;
+            try{hasSaved=LocalReviewedSummaryStore.hasSaved(a,p.ticket);}
+            catch(RuntimeException rejected){message(a,"请重新核对账号授权");return;}
             final int slot=p.slot;
             slotIds.add(slot);
             TextView label=new TextView(a);
             label.setText("\n账号空间 #"+(slot+1)+
                 " · 人工估算 "+p.estimated+" tokens"+
-                " · 保存的摘要："+(LocalReviewedSummaryStore.hasSaved(a,provider,slot)
+                " · 保存的摘要："+(hasSaved
                     ?"有（加密）":"无"));
             body.addView(label);
             EditText field=new EditText(a);
+            protect(field);
             field.setSingleLine(false);
             field.setMinLines(3);
             field.setMaxLines(6);
@@ -197,7 +221,7 @@ final class LocalProviderSummaryUi {
             });
             read.setOnClickListener(v->{
                 try{
-                    String saved=LocalReviewedSummaryStore.read(a,provider,slot);
+                    String saved=LocalReviewedSummaryStore.read(a,p.ticket);
                     field.setText(saved);
                     field.setSelection(field.length());
                     message(a,saved.isEmpty()?"此账号没有已保存的摘要":
@@ -219,9 +243,9 @@ final class LocalProviderSummaryUi {
                     .setNegativeButton("取消",null)
                     .setPositiveButton("确认加密保存",(d,w)->{
                         try{
-                            LocalReviewedSummaryStore.save(a,provider,slot,text);
+                            LocalReviewedSummaryStore.save(a,p.ticket,text);
                             message(a,"已加密保存当前账号摘要");
-                        }catch(Exception e){message(a,"加密保存失败，原记录未覆盖");}
+                        }catch(Exception e){message(a,"未确认保存成功，请重新核对摘要");}
                     }).show();
             });
             erase.setOnClickListener(v->
@@ -230,7 +254,7 @@ final class LocalProviderSummaryUi {
                         "对话、账号设置、其它摘要或统计数值。")
                     .setNegativeButton("取消",null)
                     .setPositiveButton("确认删除",(d,w)->{
-                        try{LocalReviewedSummaryStore.erase(a,provider,slot);
+                        try{LocalReviewedSummaryStore.erase(a,p.ticket);
                             field.setText("");message(a,"该账号加密摘要已删除");
                         }catch(RuntimeException failure){
                             message(a,"删除失败，未清其它资料");
@@ -243,7 +267,11 @@ final class LocalProviderSummaryUi {
             try{
                 List<String> texts=new ArrayList<>();
                 for(EditText e:fields)texts.add(e.getText().toString());
-                copyAfterReview(a,mergePrompt(provider,slotIds,texts));
+                if(!LocalContextLedger.current(a,provider,participants)){
+                    for(EditText field:fields)field.setText("");
+                    message(a,"账号或授权已变化，请关闭后重新核对");return;
+                }
+                copyAfterReview(a,provider,participants,mergePrompt(provider,slotIds,texts));
             }catch(IllegalArgumentException invalid){
                 message(a,"请至少填写一条经审核的摘要，检查长度、重复和敏感信息");
             }
@@ -258,6 +286,6 @@ final class LocalProviderSummaryUi {
         dialog.setOnDismissListener(d->{
             for(EditText field:fields)field.setText("");
         });
-        dialog.show();
+        secure(dialog);
     }
 }

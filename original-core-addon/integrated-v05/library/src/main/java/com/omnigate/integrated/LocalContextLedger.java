@@ -3,154 +3,241 @@ package com.omnigate.integrated;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-/**
- * Opt-in manual, privacy-preserving conversation context-size notes.
- * No website DOM inspection, API requests, clipboard reading or chat text
- * persistence. Android private preferences are scoped to its own OS user.
- */
+/** Manual estimates only. All writes use the same lock as slot rotation.
+ * A dialog is valid for one app/profile, slot owner and consent revision. */
 final class LocalContextLedger {
     private static final String FILE="omnigate_user_owned_context_notes_v1";
+    // A failed commit can already be visible in memory. Do not authorize
+    // cross-account reads until this provider has a confirmed save.
+    private static final java.util.WeakHashMap<SharedPreferences,java.util.Set<String>> unconfirmed=
+        new java.util.WeakHashMap<>();
     private LocalContextLedger(){}
     private static SharedPreferences preferences(Context c){
         return c.getApplicationContext().getSharedPreferences(FILE,Context.MODE_PRIVATE);
     }
-    private static String key(Context c,String provider,int slot){
-        if(!AccountBrowserSlots.supported(provider)||slot<0||
-            slot>=AccountBrowserStore.count(c,provider))
-            throw new IllegalArgumentException("invalid_login_slot");
-        return "context."+AccountBrowserStore.contextId(c,provider,slot);
+    private static String group(String provider){
+        if(!AccountBrowserSlots.supported(provider))throw new IllegalArgumentException("provider");
+        return "provider."+provider;
     }
-
-    /** Statistics are OFF until the user explicitly opts in for this ID.
-     * Existing numeric notes (from older builds) are not silently enabled.
-     * Disabling never destroys Gecko cookies, sessions or account registry.
-     */
-    static synchronized boolean enabled(Context c,String provider,int slot){
-        return preferences(c).getBoolean(key(c,provider,slot)+".enabled",false);
+    private static String key(String id){return "context."+id;}
+    private static long version(SharedPreferences p,String k){
+        long n=p.getLong(k,0);
+        if(n<0)throw new IllegalStateException("consent_revision_invalid");
+        return n;
     }
-    static synchronized void setEnabled(Context c,String provider,int slot,boolean value){
-        String k=key(c,provider,slot);
-        SharedPreferences.Editor e=preferences(c).edit().putBoolean(k+".enabled",value);
-        if(!value)e.putBoolean(k+".include_provider",false);
-        if(!e.commit())throw new IllegalStateException("context_opt_in_save_failed");
+    static final class Ticket {
+        final String provider,id;
+        final int slot;
+        private final Context app;
+        private final long revision;
+        private Ticket(Context c,String provider,int slot,String id,long rev){
+            this.app=c.getApplicationContext();this.provider=provider;
+            this.slot=slot;this.id=id;revision=rev;
+        }
+        void check(Context c){
+            synchronized(AccountBrowserStore.class){
+                if(app!=c.getApplicationContext()||
+                    !AccountBrowserStore.owns(c,provider,slot,id)||
+                    revision!=version(preferences(c),group(provider)+".revision"))
+                    throw new IllegalStateException("stale_consent");
+            }
+        }
+        void checkSummary(Context c){
+            synchronized(AccountBrowserStore.class){
+                check(c);
+                if(!providerAggregationEnabled(c,provider)||!participates(c,provider,slot))
+                    throw new IllegalStateException("summary_consent_required");
+            }
+        }
     }
-    static synchronized boolean providerAggregationEnabled(Context c,String provider){
-        if(!AccountBrowserSlots.supported(provider))
-            throw new IllegalArgumentException("provider");
-        return preferences(c).getBoolean("provider."+provider+".aggregate",false);
+    static Ticket open(Context c,String provider,int slot){
+        synchronized(AccountBrowserStore.class){
+            String id=AccountBrowserStore.savedContextId(c,provider,slot);
+            if(id==null)throw new IllegalStateException("unopened_slot");
+            return new Ticket(c,provider,slot,id,version(preferences(c),group(provider)+".revision"));
+        }
     }
-    static synchronized void setProviderAggregationEnabled(Context c,String provider,
-            boolean value){
-        if(!AccountBrowserSlots.supported(provider))
-            throw new IllegalArgumentException("provider");
-        SharedPreferences.Editor edit=preferences(c).edit()
-            .putBoolean("provider."+provider+".aggregate",value);
-        if(!value){
-            // Revocation must be sticky. Re-enabling the provider does not
-            // silently reactivate accounts that consented months ago.
-            SharedPreferences saved=c.getApplicationContext().getSharedPreferences(
-                "omnigate_isolated_accounts_v1",Context.MODE_PRIVATE);
+    static boolean enabled(Context c,String provider,int slot){
+        synchronized(AccountBrowserStore.class){
+            String id=AccountBrowserStore.savedContextId(c,provider,slot);
+            return id!=null&&preferences(c).getBoolean(key(id)+".enabled",false);
+        }
+    }
+    static boolean providerAggregationEnabled(Context c,String provider){
+        synchronized(AccountBrowserStore.class){
+            SharedPreferences p=preferences(c);
+            java.util.Set<String> blocked=unconfirmed.get(p);
+            return (blocked==null||!blocked.contains(provider))&&p.getBoolean(group(provider)+".aggregate",false);
+        }
+    }
+    static boolean participates(Context c,String provider,int slot){
+        synchronized(AccountBrowserStore.class){
+            String id=AccountBrowserStore.savedContextId(c,provider,slot);
+            if(id==null)return false;
+            SharedPreferences p=preferences(c);
+            String k=key(id);
+            return providerAggregationEnabled(c,provider)&&p.getBoolean(k+".enabled",false)&&
+                p.getBoolean(k+".include_provider",false)&&
+                version(p,k+".join_epoch")==version(p,group(provider)+".epoch");
+        }
+    }
+    private static void setGroup(SharedPreferences.Editor e,SharedPreferences p,
+            String provider,boolean allow){
+        String g=group(provider);
+        // Epoch zero preserves old opt-ins. A revocation invalidates even
+        // temporarily missing slots, without enumerating untrusted raw IDs.
+        if(!allow&&p.getBoolean(g+".aggregate",false))
+            e.putLong(g+".epoch",Math.addExact(version(p,g+".epoch"),1L));
+        e.putBoolean(g+".aggregate",allow);
+    }
+    private static void commit(SharedPreferences.Editor e,SharedPreferences p,String provider){
+        String k=group(provider)+".revision";
+        e.putLong(k,Math.addExact(version(p,k),1L));
+        java.util.Set<String> blocked=unconfirmed.computeIfAbsent(p,ignored->new java.util.HashSet<>());
+        blocked.add(provider);
+        try{
+            if(!e.commit())throw new IllegalStateException("local_context_save_failed");
+            blocked.remove(provider);
+        }finally{
+            if(blocked.contains(provider)){
+                // A later write of this preferences file can also persist
+                // failed in-memory edits. Invalidate that entire consent
+                // generation now, without touching any login or saved note.
+                String g=group(provider);
+                long epoch=version(p,g+".epoch");
+                p.edit().putBoolean(g+".aggregate",false)
+                    .putLong(g+".epoch",epoch==Long.MAX_VALUE?-1L:epoch+1L)
+                    .commit(); // best effort only, never report success
+            }
+        }
+    }
+    static void setProviderAggregationEnabled(Context c,String provider,boolean value){
+        synchronized(AccountBrowserStore.class){
+            SharedPreferences p=preferences(c);
+            SharedPreferences.Editor e=p.edit();
+            setGroup(e,p,provider,value);
+            commit(e,p,provider);
+        }
+    }
+    /** Validate the full form before one preferences transaction. No chat text is persisted. */
+    static Ticket save(Context c,Ticket ticket,boolean on,boolean aggregate,boolean join,
+            int window,CharSequence text,boolean replace){
+        if(window!=0&&(window<4096||window>2000000))throw new IllegalArgumentException("invalid_window");
+        if(join&&!on)throw new IllegalStateException("enable_account_statistics_first");
+        if(join&&!aggregate)throw new IllegalStateException("enable_provider_aggregation_first");
+        if(text!=null&&!on)throw new IllegalStateException("manual_statistics_opt_in_required");
+        long amount=text==null?0:LocalContextEstimator.estimate(text);
+        if(text!=null&&amount<=0)throw new IllegalArgumentException("empty_manual_text");
+        synchronized(AccountBrowserStore.class){
+            ticket.check(c);
+            String k=key(ticket.id),g=group(ticket.provider);
+            SharedPreferences p=preferences(c);
+            SharedPreferences.Editor e=p.edit();
+            setGroup(e,p,ticket.provider,aggregate);
+            e.putBoolean(k+".enabled",on).putBoolean(k+".include_provider",join)
+                .putInt(k+".window",window);
+            if(join)e.putLong(k+".join_epoch",version(p,g+".epoch"));
+            if(text!=null){
+                long before=replace?0:p.getLong(k+".estimated",0);
+                if(before<0)throw new IllegalStateException("invalid_local_count");
+                e.putLong(k+".estimated",Long.MAX_VALUE-before<amount?Long.MAX_VALUE:before+amount);
+            }
+            commit(e,p,ticket.provider);
+            return open(c,ticket.provider,ticket.slot);
+        }
+    }
+    static void setEnabled(Context c,String provider,int slot,boolean value){
+        synchronized(AccountBrowserStore.class){
+            SharedPreferences p=preferences(c);
+            String k=key(open(c,provider,slot).id);
+            SharedPreferences.Editor e=p.edit().putBoolean(k+".enabled",value);
+            if(!value)e.putBoolean(k+".include_provider",false);
+            commit(e,p,provider);
+        }
+    }
+    static void setParticipates(Context c,String provider,int slot,boolean value){
+        synchronized(AccountBrowserStore.class){
+            save(c,open(c,provider,slot),enabled(c,provider,slot),providerAggregationEnabled(c,provider),
+                value,window(c,provider,slot),null,false);
+        }
+    }
+    static java.util.List<Contribution> contributions(Context c,String provider){
+        synchronized(AccountBrowserStore.class){
+            if(!providerAggregationEnabled(c,provider))return java.util.Collections.emptyList();
+            java.util.ArrayList<Contribution> list=new java.util.ArrayList<>();
             int n=AccountBrowserStore.count(c,provider);
             for(int i=0;i<n;i++){
-                String id=saved.getString(provider+"."+i,null);
-                if(id!=null&&AccountBrowserSlots.validContextId(id))
-                    edit.putBoolean("context."+id+".include_provider",false);
+                String id=AccountBrowserStore.savedContextId(c,provider,i);
+                if(id==null)continue;
+                if(!participates(c,provider,i))continue;
+                long amount=used(c,provider,i);
+                int max=window(c,provider,i);
+                if(amount<0||max<0)throw new IllegalStateException("invalid_local_count");
+                list.add(new Contribution(open(c,provider,i),amount,max));
             }
+            return java.util.Collections.unmodifiableList(list);
         }
-        if(!edit.commit())throw new IllegalStateException("provider_aggregation_save_failed");
     }
-    static synchronized boolean participates(Context c,String provider,int slot){
-        String k=key(c,provider,slot);
-        return enabled(c,provider,slot)&&
-            preferences(c).getBoolean(k+".include_provider",false);
-    }
-    static synchronized void setParticipates(Context c,String provider,int slot,
-            boolean value){
-        String k=key(c,provider,slot);
-        if(value&&!enabled(c,provider,slot))
-            throw new IllegalStateException("enable_account_statistics_first");
-        if(value&&!providerAggregationEnabled(c,provider))
-            throw new IllegalStateException("enable_provider_aggregation_first");
-        if(!preferences(c).edit().putBoolean(k+".include_provider",value).commit())
-            throw new IllegalStateException("account_participation_save_failed");
-    }
-    /** Provider aggregate is an explicitly consented VIEW over numeric records
-     * ONLY. It never reads Gecko DOM, account cookies, notes or chat text.
-     * An uninitialized slot must not get a new Gecko context ID here.
-     */
-    static synchronized java.util.List<Contribution> contributions(Context c,
-            String provider){
-        if(!providerAggregationEnabled(c,provider))
-            return java.util.Collections.emptyList();
-        java.util.ArrayList<Contribution> list=new java.util.ArrayList<>();
-        android.content.SharedPreferences registry=c.getApplicationContext()
-            .getSharedPreferences("omnigate_isolated_accounts_v1",Context.MODE_PRIVATE);
-        java.util.HashSet<String> seen=new java.util.HashSet<>();
-        int n=AccountBrowserStore.count(c,provider);
-        for(int i=0;i<n;i++){
-            String id=registry.getString(provider+"."+i,null);
-            if(id==null)continue;
-            if(!AccountBrowserSlots.validContextId(id)||!seen.add(id))
-                throw new IllegalStateException("unsafe_provider_context_registry");
-            String k="context."+id;
-            SharedPreferences pref=preferences(c);
-            if(pref.getBoolean(k+".enabled",false)&&
-               pref.getBoolean(k+".include_provider",false)){
-                long tokens=pref.getLong(k+".estimated",0);
-                int window=pref.getInt(k+".window",0);
-                if(tokens<0||window<0)
-                    throw new IllegalStateException("invalid_local_count");
-                list.add(new Contribution(i,tokens,window));
-            }
+    static boolean current(Context c,String provider,java.util.List<Contribution> entries){
+        if(entries==null||entries.isEmpty())return false;
+        synchronized(AccountBrowserStore.class){
+            try{
+                for(Contribution item:entries){
+                    if(!item.ticket.provider.equals(provider))return false;
+                    item.ticket.checkSummary(c);
+                }
+                return true;
+            }catch(RuntimeException stale){return false;}
         }
-        return list;
     }
     static final class Contribution {
-        final int slot;
+        final Ticket ticket;
+        final int slot,userWindow;
         final long estimated;
-        final int userWindow;
-        Contribution(int slot,long estimated,int userWindow){
-            this.slot=slot;this.estimated=estimated;this.userWindow=userWindow;
+        Contribution(Ticket ticket,long estimated,int userWindow){
+            this.ticket=ticket;slot=ticket.slot;this.estimated=estimated;this.userWindow=userWindow;
         }
     }
-    static synchronized long combinedEstimate(Context c,String provider){
+    static long combinedEstimate(Context c,String provider){
+        return total(contributions(c,provider));
+    }
+    static long total(java.util.List<Contribution> entries){
         long total=0;
-        for(Contribution entry:contributions(c,provider))
-            total=Long.MAX_VALUE-entry.estimated<total?
-                Long.MAX_VALUE:total+entry.estimated;
+        for(Contribution entry:entries)
+            total=Long.MAX_VALUE-entry.estimated<total?Long.MAX_VALUE:total+entry.estimated;
         return total;
     }
-
-    static synchronized long used(Context c,String provider,int slot){
-        return preferences(c).getLong(key(c,provider,slot)+".estimated",0);
+    static long used(Context c,String provider,int slot){
+        synchronized(AccountBrowserStore.class){
+            String id=AccountBrowserStore.savedContextId(c,provider,slot);
+            return id==null?0:preferences(c).getLong(key(id)+".estimated",0);
+        }
     }
-    static synchronized int window(Context c,String provider,int slot){
-        return preferences(c).getInt(key(c,provider,slot)+".window",0);
+    static int window(Context c,String provider,int slot){
+        synchronized(AccountBrowserStore.class){
+            String id=AccountBrowserStore.savedContextId(c,provider,slot);
+            return id==null?0:preferences(c).getInt(key(id)+".window",0);
+        }
     }
-    static synchronized void setWindow(Context c,String provider,int slot,int tokens){
-        if(tokens!=0&&(tokens<4096||tokens>2000000))
-            throw new IllegalArgumentException("manual_context_window_out_of_range");
-        if(!preferences(c).edit().putInt(key(c,provider,slot)+".window",tokens).commit())
-            throw new IllegalStateException("local_context_window_save_failed");
+    static void setWindow(Context c,String provider,int slot,int tokens){
+        synchronized(AccountBrowserStore.class){
+            save(c,open(c,provider,slot),enabled(c,provider,slot),providerAggregationEnabled(c,provider),
+                participates(c,provider,slot),tokens,null,false);
+        }
     }
-    static synchronized long record(Context c,String provider,int slot,
-            CharSequence suppliedText,boolean replaceSnapshot){
-        if(!enabled(c,provider,slot))
-            throw new IllegalStateException("manual_statistics_opt_in_required");
-        long estimate=LocalContextEstimator.estimate(suppliedText);
-        if(estimate<=0)throw new IllegalArgumentException("empty_manual_text");
-        String k=key(c,provider,slot)+".estimated";
-        long prior=preferences(c).getLong(k,0);
-        long next=replaceSnapshot?estimate:
-            (prior>Long.MAX_VALUE-estimate?Long.MAX_VALUE:prior+estimate);
-        if(!preferences(c).edit().putLong(k,next).commit())
-            throw new IllegalStateException("local_context_record_save_failed");
-        return next;
+    static long record(Context c,String provider,int slot,CharSequence text,boolean replace){
+        if(text==null)throw new IllegalArgumentException("empty_manual_text");
+        synchronized(AccountBrowserStore.class){
+            save(c,open(c,provider,slot),enabled(c,provider,slot),providerAggregationEnabled(c,provider),
+                participates(c,provider,slot),window(c,provider,slot),text,replace);
+            return used(c,provider,slot);
+        }
     }
-    static synchronized void resetCount(Context c,String provider,int slot){
-        if(!preferences(c).edit()
-            .remove(key(c,provider,slot)+".estimated").commit())
-            throw new IllegalStateException("local_context_reset_failed");
+    static void resetCount(Context c,String provider,int slot){
+        synchronized(AccountBrowserStore.class){
+            SharedPreferences p=preferences(c);
+            commit(p.edit().remove(key(open(c,provider,slot).id)+".estimated"),p,provider);
+        }
     }
     static String handoffPrompt(){
         // Only generate a user-owned instruction. No reading messages from
