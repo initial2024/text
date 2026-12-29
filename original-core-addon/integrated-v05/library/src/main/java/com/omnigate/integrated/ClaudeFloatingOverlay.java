@@ -72,6 +72,8 @@ public final class ClaudeFloatingOverlay {
         return Math.min(screen,Math.max(dp(app,300),Math.min(target,dp(app,tallWindow?720:540))));
     }
     private static Object session,geckoView;
+    private static GeckoWindowScope windowScope;
+    private static AccountInput addressInput;
     private static boolean sessionCloseFailed;
     // Only this one exact GeckoSession may be parked, never other accounts.
     private static Object foldedLowMemorySession;
@@ -103,7 +105,13 @@ public final class ClaudeFloatingOverlay {
             handoffActivity=new java.lang.ref.WeakReference<>(host);
         if(host==null||host.isDestroyed()||host.isFinishing()||
             !AccountBrowserSlots.supported(provider))return;
-        if(slot<0||slot>=AccountBrowserStore.count(host,provider))return;
+        try{
+            if(slot<0||slot>=AccountBrowserStore.count(host,provider))return;
+            AccountBrowserStore.savedContextId(host,provider,slot);
+        }catch(RuntimeException damaged){
+            Toast.makeText(host,"目标空间登记异常，已保留当前网页",Toast.LENGTH_LONG).show();
+            return;
+        }
         if(!Settings.canDrawOverlays(host)){
             new AlertDialog.Builder(host).setTitle("开启网页悬浮窗")
                 .setMessage("需要你在 Android 系统中授予“显示在其他应用上层”权限。"+
@@ -182,6 +190,11 @@ public final class ClaudeFloatingOverlay {
         try{
             String id=AccountBrowserStore.savedContextId(host,provider,slot);
             GeckoLiveWindowHandoff.verify(existing,id);
+            java.lang.reflect.Method get=Class.forName("org.mozilla.geckoview.GeckoRuntime")
+                .getDeclaredMethod("getInstance");
+            get.setAccessible(true);
+            Object runtime=get.invoke(null);
+            if(!GeckoEmptyLoginStorage.verified(runtime))return false;
             if(!showing())create(host.getApplicationContext());
             if(minimized)setMinimized(false);
             hideQuickSettings();
@@ -207,10 +220,15 @@ public final class ClaudeFloatingOverlay {
             handoffActivity=new java.lang.ref.WeakReference<>(host);
             account.setText(AccountMetadataStore.name(app,provider,slot)+" ▾");
             caption.setText(provider.toUpperCase(java.util.Locale.ROOT)+" · 原网页未刷新");
+            BrowserSessionOwner scoped=new BrowserSessionOwner(app,provider,slot,id,false,
+                ()->ownsLiveSession(existing));
+            windowScope=new GeckoWindowScope(scoped,existing,nextView,runtime);
+            GeckoScopedPermissionGate.install(app,existing,id,windowScope);
+            bindAddress(windowScope);
             followUploadNavigation(existing,Class.forName("org.mozilla.geckoview.GeckoSession"),slot);
-            GeckoSelectionControls.overlay(existing,account,
-                new BrowserSessionOwner(app,provider,slot,id,false,()->GeckoLiveWindowHandoff.owns(existing)),
+            GeckoSelectionControls.overlay(existing,account,windowScope,
                 ()->setOverlayFocusable(true));
+            windowScope.activate();
             // Do not navigate, create a session, change context ID, or use
             // this method to copy cookies into another Android user/profile.
             return true;
@@ -219,6 +237,9 @@ public final class ClaudeFloatingOverlay {
             // If GeckoView.move threw, it already attempted source rollback.
             // Never call close() on a session that may now be attached to us.
             if(session==existing){
+                revokeWindow();
+                if(nextView instanceof View)((View)nextView).setVisibility(View.INVISIBLE);
+                if(caption!=null)caption.setText("窗口核对失败 · 网页已暂停操作");
                 Toast.makeText(host,"窗口转移未完全完成；保留当前会话，请勿清理账号数据",
                     Toast.LENGTH_LONG).show();
                 return true;
@@ -322,11 +343,13 @@ public final class ClaudeFloatingOverlay {
             if(app!=null&&selected>=0&&session!=null){
                 final String p=selectedProvider;
                 final int slotAtOpen=selected;
+                final GeckoWindowScope attachment=windowScope;
+                if(attachment==null||!attachment.getAsBoolean())return;
                 final Object owner=session;
                 AccountTimeZoneUi.showOverlayPicker(app,accountClockText,
                     p,slotAtOpen,()->
                         {if(overlayClock!=null)overlayClock.refresh();},
-                    ()->showing()&&session==owner&&selected==slotAtOpen&&
+                    ()->attachment!=null&&attachment.getAsBoolean()&&showing()&&session==owner&&selected==slotAtOpen&&
                         p.equals(selectedProvider));
             }
         });
@@ -415,41 +438,10 @@ public final class ClaudeFloatingOverlay {
         closeControl.setOnClickListener(v->close());
         body=new LinearLayout(app);body.setOrientation(LinearLayout.VERTICAL);
         root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
-        buildQuickPanel();
         buildTranslationPanel();
         addressBar=new LinearLayout(app);
         addressBar.setVisibility(View.GONE);
         body.addView(addressBar,new LinearLayout.LayoutParams(-1,dp(app,39)));
-        EditText url=new EditText(app);
-        url.setSingleLine(true);url.setTextSize(11);url.setTextColor(0xFFF1F4FF);
-        url.setHintTextColor(0xFFB8BFCE);url.setHint("输入 https:// 网址");
-        url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|
-            android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        url.setLongClickable(true);
-        addressBar.addView(url,new LinearLayout.LayoutParams(0,-1,1));
-        Button pasteUrl=button(app,"粘贴");
-        addressBar.addView(pasteUrl,
-            new LinearLayout.LayoutParams(dp(app,46),dp(app,38)));
-        pasteUrl.setOnClickListener(v->{
-            setOverlayFocusable(true);
-            url.requestFocus();
-            if(!url.onTextContextMenuItem(android.R.id.paste))
-                Toast.makeText(app,"剪贴板为空或工作资料禁止粘贴",
-                    Toast.LENGTH_SHORT).show();
-        });
-        url.setOnTouchListener((v,event)->{
-            if(event.getActionMasked()==MotionEvent.ACTION_DOWN)
-                setOverlayFocusable(true);
-            return false;
-        });
-        Button go=button(app,"前往");addressBar.addView(go,
-            new LinearLayout.LayoutParams(dp(app,52),dp(app,38)));
-        go.setOnClickListener(v->{
-            navigate(url.getText().toString());
-            addressExpanded=false;
-            addressBar.setVisibility(View.GONE);
-            setOverlayFocusable(false);
-        });
         viewport=new FrameLayout(app);
         body.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
         pageProgress=new GeckoLoadIndicator(app,viewport);
@@ -469,6 +461,7 @@ public final class ClaudeFloatingOverlay {
         home.setOnClickListener(v->navigate(AccountBrowserSlots.home(selectedProvider)));
         translate.setOnClickListener(v->requestTranslation(translate));
         addressControl.setOnClickListener(v->{
+            if(windowScope==null||!windowScope.getAsBoolean())return;
             addressExpanded=!addressExpanded;
             addressBar.setVisibility(addressExpanded?View.VISIBLE:View.GONE);
             if(!addressExpanded)setOverlayFocusable(false);
@@ -660,7 +653,7 @@ public final class ClaudeFloatingOverlay {
     }
 
     private static EditText quickInput(LinearLayout parent,String hint){
-        EditText e=new EditText(app);
+        EditText e=new AccountInput(app,windowScope);
         e.setSingleLine(true);e.setTextSize(13);
         e.setTextColor(0xFFF4F6FF);e.setHintTextColor(0xFF9DACC7);
         e.setHint(hint);
@@ -672,7 +665,10 @@ public final class ClaudeFloatingOverlay {
         });
         return e;
     }
-    private static void buildQuickPanel(){
+    private static boolean quickCurrent(GeckoWindowScope scope){
+        return quickOpen&&scope!=null&&scope==windowScope&&scope.getAsBoolean();
+    }
+    private static void buildQuickPanel(GeckoWindowScope scope){
         quickPanel=new android.widget.ScrollView(app);
         quickPanel.setFillViewport(false);
         quickPanel.setVisibility(View.GONE);
@@ -690,7 +686,7 @@ public final class ClaudeFloatingOverlay {
         Button saveInfo=button(app,"保存名称 / 账号标签 / 备注");
         content.addView(saveInfo,new LinearLayout.LayoutParams(-1,dp(app,41)));
         saveInfo.setOnClickListener(v->{
-            if(selected<0)return;
+            if(!quickCurrent(scope)||selected<0)return;
             try{
                 AccountMetadataStore.setAccountInfo(app,selectedProvider,selected,
                     quickName.getText().toString(),quickNote.getText().toString(),
@@ -709,7 +705,7 @@ public final class ClaudeFloatingOverlay {
         content.addView(quotaTitle);
         Button pickPreset=button(app,"选择常用额度预设 ▾");
         content.addView(pickPreset,new LinearLayout.LayoutParams(-1,dp(app,41)));
-        pickPreset.setOnClickListener(v->showQuotaPresets(pickPreset));
+        pickPreset.setOnClickListener(v->{if(quickCurrent(scope))showQuotaPresets(pickPreset);});
         quickQuotaLabel=quickInput(content,"自定义额度状态（最多24字）");
         quickQuotaHours=quickInput(content,"自定义恢复小时（1–72）");
         quickQuotaHours.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
@@ -727,8 +723,9 @@ public final class ClaudeFloatingOverlay {
         Button clearQuota=button(app,"解除标记");
         bar.addView(saveQuota,new LinearLayout.LayoutParams(0,-1,2));
         bar.addView(clearQuota,new LinearLayout.LayoutParams(0,-1,1));
-        saveQuota.setOnClickListener(v->saveCustomQuota());
+        saveQuota.setOnClickListener(v->{if(quickCurrent(scope))saveCustomQuota();});
         clearQuota.setOnClickListener(v->{
+            if(!quickCurrent(scope))return;
             try{
                 AccountMetadataStore.setQuotaMark(app,selectedProvider,selected,"",-1,
                     System.currentTimeMillis());
@@ -741,10 +738,11 @@ public final class ClaudeFloatingOverlay {
         });
         Button returnPage=button(app,"返回当前网页（不刷新）");
         content.addView(returnPage,new LinearLayout.LayoutParams(-1,dp(app,42)));
-        returnPage.setOnClickListener(v->hideQuickSettings());
+        returnPage.setOnClickListener(v->{if(scope==windowScope)hideQuickSettings();});
     }
     private static void showQuickSettings(){
-        if(root==null||selected<0||selectedProvider.isEmpty())return;
+        if(root==null||selected<0||selectedProvider.isEmpty()||quickPanel==null||
+            windowScope==null||!windowScope.getAsBoolean())return;
         hideTranslationPanel();
         if(minimized)setMinimized(false);
         quickOpen=true;
@@ -784,11 +782,13 @@ public final class ClaudeFloatingOverlay {
         if(selected<0||app==null)return;
         AccountMetadataStore.QuotaPreset[] presets=
             AccountMetadataStore.quotaPresets(app);
+        final GeckoWindowScope scope=windowScope;
         PopupMenu menu=new PopupMenu(app,anchor);
         for(int i=0;i<presets.length;i++)
             menu.getMenu().add(0,i+1,i,presets[i].title());
         menu.getMenu().add(0,100,100,"解除当前账号额度标记");
         menu.setOnMenuItemClickListener(item->{
+            if(!quickCurrent(scope))return true;
             try{
                 if(item.getItemId()==100){
                     AccountMetadataStore.setQuotaMark(app,selectedProvider,
@@ -839,7 +839,7 @@ public final class ClaudeFloatingOverlay {
     private static void reconcileOverlayGeckoInput(View expected,Object expectedSession,
             int attempt){
         if(expected==null||expectedSession==null||app==null||
-                !showing()||minimized||!inputFocusHeld||
+                !showing()||minimized||!inputFocusHeld||windowScope==null||!windowScope.getAsBoolean()||
                 geckoView!=expected||session!=expectedSession||
                 !expected.isAttachedToWindow())return;
         if(!expected.hasWindowFocus()){
@@ -903,6 +903,7 @@ public final class ClaudeFloatingOverlay {
     }
     private static void showAccounts(){
         if(account==null)return;
+        final GeckoWindowScope scope=windowScope;
         PopupMenu menu=new PopupMenu(app,account);
         int n=AccountBrowserStore.count(app,selectedProvider);
         for(int slot:AccountMetadataStore.sorted(app,selectedProvider,
@@ -933,6 +934,10 @@ public final class ClaudeFloatingOverlay {
         menu.getMenu().add(0,114,114,"当前账号 · 独立密码中心");
         menu.getMenu().add(0,115,115,"🦊 FoxyProxy · 快速切换代理");
         menu.setOnMenuItemClickListener(item->{
+            if(scope!=windowScope||account==null)return true;
+            // Allow explicit reopen and slot selection even after Gecko dies.
+            if(item.getItemId()>100&&item.getItemId()!=107&&
+                    (scope==null||!scope.getAsBoolean()))return true;
             if(item.getItemId()==115){
                 Activity host=handoffActivity==null?null:handoffActivity.get();
                 if(host!=null&&!host.isFinishing()&&!host.isDestroyed()){
@@ -953,11 +958,12 @@ public final class ClaudeFloatingOverlay {
                 if(app!=null&&selected>=0&&session!=null){
                     final String p=selectedProvider;
                     final int slotAtOpen=selected;
+                    final GeckoWindowScope attachment=windowScope;
                     final Object owner=session;
                     AccountTimeZoneUi.showOverlayPicker(app,account,
                         p,slotAtOpen,()->
                             {if(overlayClock!=null)overlayClock.refresh();},
-                        ()->showing()&&session==owner&&selected==slotAtOpen&&
+                        ()->attachment!=null&&attachment.getAsBoolean()&&showing()&&session==owner&&selected==slotAtOpen&&
                             p.equals(selectedProvider));
                 }
                 return true;
@@ -967,7 +973,8 @@ public final class ClaudeFloatingOverlay {
                     final Object probeSession=session;
                     final int probeSlot=selected;
                     final String probeProvider=selectedProvider;
-                    final String probeContext=AccountBrowserStore.contextId(
+                    final java.util.function.BooleanSupplier page=scope.currentPage();
+                    final String probeContext=AccountBrowserStore.savedContextId(
                         app,probeProvider,probeSlot);
                     PopupMenu confirm=new PopupMenu(app,account);
                     confirm.getMenu().add(0,1,0,
@@ -976,11 +983,11 @@ public final class ClaudeFloatingOverlay {
                     confirm.setOnMenuItemClickListener(choice->{
                         if(choice.getItemId()!=1)return true;
                         try{
-                            if(!showing()||session!=probeSession||
+                            if(!page.getAsBoolean()||!showing()||session!=probeSession||
                                 selected!=probeSlot||
                                 !probeProvider.equals(selectedProvider)||
                                 !probeContext.equals(
-                                    AccountBrowserStore.contextId(
+                                    AccountBrowserStore.savedContextId(
                                         app,probeProvider,probeSlot))||
                                 !GeckoLiveWindowHandoff.owns(probeSession)){
                                 Toast.makeText(app,"空间已切换，时区检测取消",
@@ -1099,18 +1106,97 @@ public final class ClaudeFloatingOverlay {
                     :item.getItemId()-1;
                 if(chosen!=selected)openAccount(chosen);
             }catch(Throwable failure){
-                Toast.makeText(app,"账号切换失败；旧会话已关闭",
+                Toast.makeText(app,"账号切换失败，请检查空间登记后重试",
                     Toast.LENGTH_SHORT).show();
             }
             return true;
         });
-        menu.setOnDismissListener(popup->setOverlayFocusable(false));
+        menu.setOnDismissListener(popup->{if(scope==windowScope)setOverlayFocusable(false);});
         menu.show();
     }
+    private static void bindAddress(GeckoWindowScope scope){
+        buildQuickPanel(scope);
+        final AccountInput url=new AccountInput(app,scope);
+        addressInput=url;
+        url.setSingleLine(true);url.setTextSize(11);url.setTextColor(0xFFF1F4FF);
+        url.setHintTextColor(0xFFB8BFCE);url.setHint("输入 https:// 网址");
+        url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|
+            android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        url.setLongClickable(true);
+        addressBar.addView(url,new LinearLayout.LayoutParams(0,-1,1));
+        Button pasteUrl=button(app,"粘贴");
+        addressBar.addView(pasteUrl,
+            new LinearLayout.LayoutParams(dp(app,46),dp(app,38)));
+        pasteUrl.setFilterTouchesWhenObscured(true);
+        pasteUrl.setOnClickListener(v->{
+            if(!url.current()){url.discard();return;}
+            setOverlayFocusable(true);
+            url.requestFocus();
+            // WindowManager may apply focus asynchronously. Never retry a paste
+            // after a switch, or read the clipboard ourselves.
+            url.post(()->{
+                if(url!=addressInput||!addressExpanded||!url.current())return;
+                if(!url.onTextContextMenuItem(android.R.id.paste))
+                    Toast.makeText(app,"请检查窗口焦点或系统粘贴权限",Toast.LENGTH_SHORT).show();
+            });
+        });
+        url.setOnTouchListener((v,event)->{
+            if(url.current()&&event.getActionMasked()==MotionEvent.ACTION_DOWN)
+                setOverlayFocusable(true);
+            return false;
+        });
+        Button go=button(app,"前往");addressBar.addView(go,
+            new LinearLayout.LayoutParams(dp(app,52),dp(app,38)));
+        go.setFilterTouchesWhenObscured(true);
+        go.setOnClickListener(v->{
+            if(!url.current()){url.discard();return;}
+            navigate(url.getText().toString());
+            addressExpanded=false;
+            addressBar.setVisibility(View.GONE);
+            setOverlayFocusable(false);
+        });
+    }
+
+    private static void revokeWindow(){
+        if(windowScope!=null)windowScope.close();
+        windowScope=null;
+        if(quickOpen)hideQuickSettings();
+        if(quickPanel!=null){
+            for(EditText field:new EditText[]{quickName,quickNote,quickTags,quickQuotaLabel,quickQuotaHours})
+                if(field!=null){field.clearFocus();field.setText("");}
+            if(root!=null)root.removeView(quickPanel);
+            quickPanel=null;
+            quickName=null;quickTags=null;quickNote=null;quickQuotaLabel=null;quickQuotaHours=null;
+            quickIndefinite=null;quickSavePreset=null;quickStatus=null;
+        }
+        if(addressInput!=null)addressInput.discard();
+        addressInput=null;
+        if(addressExpanded)setOverlayFocusable(false);
+        addressExpanded=false;
+        if(addressBar!=null){
+            addressBar.setVisibility(View.GONE);
+            addressBar.removeAllViews();
+        }
+    }
+
     private static void openAccount(int slot) throws Exception{
+        // A damaged target registration must leave the current page intact.
+        AccountBrowserStore.savedContextId(app,selectedProvider,slot);
         hideTranslationPanel();
         releaseSession();
         selected=-1;
+        try{
+            initializeAccount(slot);
+        }catch(Exception|Error failed){
+            // The previous session has already been released. Only the new,
+            // partially initialized session belongs to this cleanup.
+            releaseSession();
+            selected=-1;
+            throw failed;
+        }
+    }
+
+    private static void initializeAccount(int slot)throws Exception{
         // A failed native GeckoSession.close must never allow a second
         // account to open in this process, including menu-triggered swaps.
         if(sessionCloseFailed||!IsolatedGeckoBrowser.ownerHealthy())
@@ -1150,11 +1236,9 @@ public final class ClaudeFloatingOverlay {
         session=created;
         GeckoPageTranslate.prepareSession(created);
         sessionClass.getMethod("open",runtimeClass).invoke(created,runtime);
-        followUploadNavigation(created,sessionClass,slot);
         BrowserSessionOwner scoped=new BrowserSessionOwner(app,selectedProvider,slot,id,false,
             ()->GeckoLiveWindowHandoff.owns(created));
         GeckoBrowserTransfers.attachFilePrompt(app,created,id,scoped);
-        GeckoScopedPermissionGate.install(app,created,id,scoped);
         GeckoBrowserDownloads.attach(app,created,id,scoped,
             event->{
                 if(session!=created||!showing())return;
@@ -1179,8 +1263,13 @@ public final class ClaudeFloatingOverlay {
         viewport.addView((View)visual,0,new FrameLayout.LayoutParams(-1,-1));
         // Native Gecko selection actions remain scoped to this one session.
         // No DOM extraction, injected JS or silent clipboard read.
-        GeckoSelectionControls.overlay(created,account,scoped,
+        windowScope=new GeckoWindowScope(scoped,created,visual,runtime);
+        GeckoScopedPermissionGate.install(app,created,id,windowScope);
+        bindAddress(windowScope);
+        followUploadNavigation(created,sessionClass,slot);
+        GeckoSelectionControls.overlay(created,account,windowScope,
             ()->setOverlayFocusable(true));
+        windowScope.activate();
         AccountBrowserStore.select(app,selectedProvider,slot);
         selected=slot;
         if(overlayClock!=null)overlayClock.refresh();
@@ -1196,6 +1285,7 @@ public final class ClaudeFloatingOverlay {
      */
     private static void followUploadNavigation(Object owned,Class<?> gecko,
             int currentSlot){
+        final GeckoWindowScope scope=windowScope;
         try{
             final boolean strict=AccountBrowserStore.strictNavigation(
                 app,selectedProvider,currentSlot);
@@ -1210,12 +1300,13 @@ public final class ClaudeFloatingOverlay {
                         // contextId must never be auto-created.
                         return null;
                     }
-                    if("onLoadRequest".equals(m.getName())&&args!=null&&
-                        args.length>=2&&args[0]==owned)
-                        return GeckoAccountNavigationGuard.intercept(args[1],
-                            ()->GeckoLiveWindowHandoff.owns(owned),strict);
+                    if("onLoadRequest".equals(m.getName())||
+                        "onSubframeLoadRequest".equals(m.getName()))
+                        return scope.intercept(args,strict);
+                    if(!scope.getAsBoolean())return null;
                     if("onLoadError".equals(m.getName())&&args!=null&&
                             args.length>=3&&args[0]==owned){
+                        scope.pageChanged();
                         Object err=args[2];
                         String reason=GeckoPageFailureUi.detail(err);
                         if(session==owned){
@@ -1228,6 +1319,7 @@ public final class ClaudeFloatingOverlay {
                     }
                     if("onLocationChange".equals(m.getName())&&args!=null&&
                         args.length>1&&args[0]==owned){
+                        scope.pageChanged();
                         if(app!=null&&session==owned)
                             GeckoBrowserTransfers.cancelSession(app,owned);
                     }
@@ -1245,8 +1337,10 @@ public final class ClaudeFloatingOverlay {
                         return args!=null&&args.length>0&&p==args[0];
                     if("toString".equals(m.getName()))
                         return "OmniGateOverlayUploadPageStartGate";
+                    if(!scope.getAsBoolean())return null;
                     if("onPageStart".equals(m.getName())&&args!=null&&
                         args.length>1&&args[0]==owned&&app!=null&&session==owned){
+                        scope.pageChanged();
                         lastLoadFailure=null;
                         contentProcessTerminated=false;
                         GeckoBrowserTransfers.cancelSession(app,owned);
@@ -1283,11 +1377,13 @@ public final class ClaudeFloatingOverlay {
             // a failed observer is not a proof that the selected page stayed put.
             GeckoBrowserTransfers.blockSessionFileUploads(owned);
             android.util.Log.w("OmniGateWebFiles","overlay_navigation_gate_unavailable",failure);
+            scope.close();
+            throw new IllegalStateException("overlay_navigation_guard_unavailable",failure);
         }
     }
 
     private static void navigate(String text){
-        if(session==null)return;
+        if(windowScope==null||!windowScope.getAsBoolean())return;
         try{
             String url=text==null?"":text.trim();
             if(url.isEmpty()||url.length()>4096||url.contains("\\")||
@@ -1297,6 +1393,7 @@ public final class ClaudeFloatingOverlay {
             java.net.URI u=new java.net.URI(url);
             if(u.getHost()==null||u.getRawUserInfo()!=null)
                 throw new IllegalArgumentException("url");
+            windowScope.pageChanged();
             GeckoBrowserTransfers.cancelSession(app,session);
             if(pageProgress!=null)pageProgress.request(session);
             session.getClass().getMethod("loadUri",String.class).invoke(session,url);
@@ -1306,8 +1403,10 @@ public final class ClaudeFloatingOverlay {
         }
     }
     private static void callSession(String op){
-        if(session==null)return;
+        if(windowScope==null||!windowScope.getAsBoolean())return;
         try{
+            windowScope.pageChanged();
+            GeckoBrowserTransfers.cancelSession(app,session);
             if("reload".equals(op)&&pageProgress!=null)pageProgress.request(session);
             session.getClass().getMethod(op).invoke(session);
         }catch(Exception ignored){
@@ -1373,7 +1472,7 @@ public final class ClaudeFloatingOverlay {
 
     private static void updateFoldMemoryState(boolean isFolded){
         Object current=session;
-        if(current==null||app==null||selected<0||
+        if(current==null||app==null||selected<0||windowScope==null||!windowScope.getAsBoolean()||
             !AccountBrowserSlots.supported(selectedProvider))return;
         if(isFolded){
             if(foldedLowMemorySession==current)return;
@@ -1381,11 +1480,11 @@ public final class ClaudeFloatingOverlay {
             // audio, ongoing response streams or progress indicators.
             if(!AccountBrowserStore.lowMemoryOnFold(app,selectedProvider,selected))
                 return;
-            String id=AccountBrowserStore.contextId(app,selectedProvider,selected);
+            String id=AccountBrowserStore.savedContextId(app,selectedProvider,selected);
             if(GeckoFoldMemoryController.setVisible(current,id,false))
                 foldedLowMemorySession=current;
         }else if(foldedLowMemorySession==current){
-            String id=AccountBrowserStore.contextId(app,selectedProvider,selected);
+            String id=AccountBrowserStore.savedContextId(app,selectedProvider,selected);
             if(GeckoFoldMemoryController.setVisible(current,id,true))
                 foldedLowMemorySession=null;
             else if(caption!=null)
@@ -1395,7 +1494,11 @@ public final class ClaudeFloatingOverlay {
     private static void setMinimized(boolean value){
         if(root==null||manager==null)return;
         minimized=value;
-        if(value)GeckoPlaybackPermissions.pageChanged(session);        FoxyProxyDiagnostics.tabActive(session,!value);
+        if(value){
+            if(windowScope!=null)windowScope.pageChanged();
+            GeckoPlaybackPermissions.pageChanged(session);
+        }
+        FoxyProxyDiagnostics.tabActive(session,!value);
         // Minimized always returns IME ownership to the underlying app.
         // Expanded starts passive and only acquires focus on direct input.
         setOverlayFocusable(false);
@@ -1468,6 +1571,7 @@ public final class ClaudeFloatingOverlay {
         return matches;
     }
     private static void releaseSession(){
+        revokeWindow();
         Object old=session,visual=geckoView;
         GeckoPlaybackPermissions.close(old);
         FoxyProxyDiagnostics.tabActive(old,false);

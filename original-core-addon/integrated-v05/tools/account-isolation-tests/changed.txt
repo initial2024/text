@@ -1,5 +1,6 @@
 AccountBrowserSlots.java
 AccountBrowserStore.java
+AccountInput.java
 AccountManagerUi.java
 AccountMetadataStore.java
 AccountQuickSettings.java
@@ -9,13 +10,18 @@ ClaudeFloatingOverlay.java
 CompatBootstrapProvider.java
 CompatSettingsActivity.java
 GeckoAccountIsolationAudit.java
+GeckoAccountNavigationGuard.java
 GeckoBrowserDownloads.java
 GeckoBrowserTransfers.java
 GeckoDownloadManagerActivity.java
+GeckoEmptyLoginStorage.java
 GeckoFilePickerActivity.java
 GeckoLiveWindowHandoff.java
 GeckoScopedPermissionGate.java
+GeckoSelectionControls.java
 GeckoUploadStaging.java
+GeckoVaultFormHint.java
+GeckoWindowScope.java
 GuestFileLease.java
 IsolatedGeckoBrowser.java
 LocalContextLedger.java

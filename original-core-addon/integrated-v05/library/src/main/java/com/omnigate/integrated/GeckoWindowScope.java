@@ -1,0 +1,52 @@
+package com.omnigate.integrated;
+
+import java.util.function.BooleanSupplier;
+
+/**
+ * UI-thread authority for one attachment of a live session. File transfers can
+ * follow the session across windows, but navigation, input and menus must not.
+ */
+final class GeckoWindowScope implements BooleanSupplier {
+    private final BrowserSessionOwner owner;
+    private final Object session,view,runtime;
+    private boolean ready,closed;
+    private long page;
+
+    GeckoWindowScope(BrowserSessionOwner owner,Object session,Object view,Object runtime){
+        this.owner=owner;
+        this.session=session;
+        this.view=view;
+        this.runtime=runtime;
+        if(!matches())throw new IllegalStateException("unverified_gecko_window");
+    }
+
+    // No UI, menu or navigation callback may act while delegates are being
+    // installed. A failed setup must never leave a partially usable window.
+    void activate(){
+        if(!matches())throw new IllegalStateException("gecko_window_changed_during_setup");
+        ready=true;
+    }
+
+    @Override public boolean getAsBoolean(){return ready&&matches();}
+
+    private boolean matches(){
+        if(closed||!owner.matches(session)||!GeckoEmptyLoginStorage.verified(runtime))return false;
+        try{return view.getClass().getMethod("getSession").invoke(view)==session;}
+        catch(Exception unavailable){return false;}
+    }
+
+    void close(){closed=true;}
+    void pageChanged(){page++;}
+    BooleanSupplier currentPage(){
+        final long generation=page;
+        return ()->generation==page&&getAsBoolean();
+    }
+
+    // null is an ALLOW in the Gecko navigation API. Reject malformed calls
+    // explicitly even when the optional strict URL policy is disabled.
+    Object intercept(Object[] args,boolean strict){
+        boolean valid=args!=null&&args.length==2&&args[0]==session&&args[1]!=null;
+        return GeckoAccountNavigationGuard.intercept(valid?args[1]:null,
+            ()->valid&&getAsBoolean(),strict);
+    }
+}

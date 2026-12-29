@@ -9,15 +9,17 @@ trap 'rm -rf "$tmp"' EXIT
 tests=(AccountBrowserSlots AccountQuickSwitchRows SitePlaybackPolicy GeckoDownloadResponsePolicy BrowserViewport LocalPasswordAdvice)
 files=("$here"/src/*.java)
 for n in "${tests[@]}"; do files+=("$src/$n.java" "$base/relay-tests/${n}Test.java"); done
-for n in LocalContextEstimator LocalContextLedger BrowserSessionOwner GeckoLiveWindowHandoff GeckoBrowserTransfers GeckoDownloadManagerActivity GeckoAccountIsolationAudit AccountBrowserStore AccountClockFormat SlidingHourAcknowledgements VoluntaryAccountBudget AccountMetadataStore AccountStorageCleaner GeckoBrowserDownloads GeckoUploadStaging GuestFileLease; do files+=("$src/$n.java"); done
+for n in AccountInput GeckoWindowScope GeckoAccountNavigationGuard GeckoEmptyLoginStorage LocalContextEstimator LocalContextLedger BrowserSessionOwner GeckoLiveWindowHandoff GeckoBrowserTransfers GeckoDownloadManagerActivity GeckoAccountIsolationAudit AccountBrowserStore AccountClockFormat SlidingHourAcknowledgements VoluntaryAccountBudget AccountMetadataStore AccountStorageCleaner GeckoBrowserDownloads GeckoUploadStaging GuestFileLease; do files+=("$src/$n.java"); done
 javac -proc:none -encoding UTF-8 -d "$tmp" "${files[@]}"
 for n in "${tests[@]}"; do java -cp "$tmp" com.omnigate.integrated."${n}Test"; done
 for phase in registry live restart; do
  java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.SpaceTest "$phase"
 done
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.ScopeTest
+java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.WindowScopeTest
 java -cp "$tmp" ParseChanged "$here/changed.txt" "$src"
 unset PYTHONOPTIMIZE
+python3 "$base/tools/test_live_gecko_window_handoff.py"
 python3 "$base/tools/test_omnipaws_gecko_permission_roundtrip.py"
 python3 "$base/tools/test_ogmem01_storage_safety.py"
 python3 "$base/tools/test_ogcontext01_opt_in_and_clipboard.py"

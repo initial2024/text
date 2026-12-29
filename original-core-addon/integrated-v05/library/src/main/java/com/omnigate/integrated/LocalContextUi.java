@@ -72,7 +72,10 @@ final class LocalContextUi {
         snapshot.setText("粘贴的是完整对话快照（替换此前估算）");
         snapshot.setChecked(true);
         body.addView(snapshot);
-        EditText input=new EditText(host);
+        AccountInput input=new AccountInput(host,()->{
+            owner[0].check(host);
+            return !host.isFinishing()&&!host.isDestroyed();
+        });
         LocalProviderSummaryUi.protect(input);
         input.setSingleLine(false);
         input.setMinLines(3);
@@ -86,7 +89,13 @@ final class LocalContextUi {
         paste.setAllCaps(false);
         paste.setText("从当前 Android 资料剪贴板粘贴（手动）");
         body.addView(paste);
+        paste.setFilterTouchesWhenObscured(true);
         paste.setOnClickListener(v->{
+            if(!input.current()){
+                input.discard();
+                Toast.makeText(host,"账号或授权已变化，请重新打开",Toast.LENGTH_LONG).show();
+                return;
+            }
             input.requestFocus();
             if(!input.onTextContextMenuItem(android.R.id.paste))
                 Toast.makeText(host,

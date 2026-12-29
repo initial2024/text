@@ -15,8 +15,10 @@ import java.util.function.Supplier;
 final class GeckoVaultFormHint {
     private GeckoVaultFormHint(){}
     static void disableSystemAutofill(Object view){
-        if(view instanceof View)((View)view).setImportantForAutofill(
-            View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        if(view instanceof View){
+            AccountInput.excludeFromCapture((View)view);
+            ((View)view).setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        }
         try{
             view.getClass().getMethod("setAutofillEnabled",boolean.class).invoke(view,false);
             if(!Boolean.FALSE.equals(view.getClass().getMethod("getAutofillEnabled").invoke(view)))

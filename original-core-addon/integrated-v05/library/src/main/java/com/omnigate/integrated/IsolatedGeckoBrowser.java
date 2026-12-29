@@ -57,7 +57,10 @@ final class IsolatedGeckoBrowser {
     private final GeckoLoadIndicator pageProgress;
     private final LinearLayout root;
     private final Button fullscreenExit;
-    private final EditText addressInput;
+    private final LinearLayout addressBar;
+    private AccountInput addressInput;
+    private GeckoWindowScope windowScope;
+    private AlertDialog addressPrompt;
     private final Button toolsToggle, accountChip, siteChip;
     private final ScrollView toolsPanel;
     private String currentUrl;
@@ -303,6 +306,14 @@ final class IsolatedGeckoBrowser {
         openOwnedBrowser(host,provider,-1);
     }
     private static void openOwnedBrowser(Activity host,String provider,int slot){
+        if(slot>=0){
+            try{AccountBrowserStore.savedContextId(host,provider,slot);}
+            catch(RuntimeException damaged){
+                android.widget.Toast.makeText(host,"目标空间登记异常，已保留当前网页",
+                    android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
         ClaudeFloatingOverlay.close();
         closeActiveBrowser();
         if(sessionCloseFailed||!ClaudeFloatingOverlay.ownerHealthy())
@@ -335,6 +346,7 @@ final class IsolatedGeckoBrowser {
             state.setText("无刷新转移未完成；原网页保留，请检查悬浮窗权限或窗口状态");
             return;
         }
+        revokeWindow();
         // Invalidate prompts belonging to the previous Activity.
         GeckoPlaybackPermissions.close(session);
         // On success the SAME GeckoSession is now attached to the overlay.
@@ -382,15 +394,17 @@ final class IsolatedGeckoBrowser {
             target.session=existingSession;
             target.geckoView=newView;
             target.selected=slot;
+            activeBrowser=target;
             target.passwordRuntime=runtime;
             // Restore Android native ActionMode after overlay's temporary
             // selection menu. Same GeckoSession, no URL reload.
             BrowserSessionOwner scoped=new BrowserSessionOwner(host,provider,slot,id,false,
                 ()->ownsLiveSession(existingSession));
-            GeckoSelectionControls.fullPage(existingSession,host,(View)newView,scoped);
-            activeBrowser=target;
+            target.windowScope=new GeckoWindowScope(scoped,existingSession,newView,runtime);
+            target.bindAddress(target.windowScope);
+            GeckoSelectionControls.fullPage(existingSession,host,(View)newView,target.windowScope);
             GeckoPlaybackPermissions.close(existingSession);
-            GeckoScopedPermissionGate.install(host,existingSession,id,scoped);
+            GeckoScopedPermissionGate.install(host,existingSession,id,target.windowScope);
             target.followCurrentLocation(existingSession,
                 Class.forName("org.mozilla.geckoview.GeckoSession"),slot);
             target.followClaudePageProgress(existingSession,
@@ -400,6 +414,7 @@ final class IsolatedGeckoBrowser {
                 ()->owner.session==existingSession&&scoped.getAsBoolean(),
                 hint->owner.state.setText(hint),()->(View)owner.geckoView,
                 owner::generateForPage,owner::fillSavedForPage);
+            target.windowScope.activate();
             target.renderTabs();
             target.refreshLocalBudget();
             target.state.setText("已无刷新返回当前账号网页；登录和编辑中的内容仍在原 GeckoSession");
@@ -411,7 +426,10 @@ final class IsolatedGeckoBrowser {
                 if(moved){
                     // No destructive fallback: a failed late UI operation
                     // must not close the live Gecko session.
-                    target.state.setText("网页转移后界面更新异常；请勿清理账号数据");
+                    target.revokeWindow();
+                    if(target.geckoView instanceof View)
+                        ((View)target.geckoView).setVisibility(View.INVISIBLE);
+                    target.state.setText("窗口核对失败，网页已暂停操作。保留原会话，请勿清理账号数据");
                     return true;
                 }
                 target.session=null;target.geckoView=null;
@@ -530,48 +548,9 @@ final class IsolatedGeckoBrowser {
         details.addView(scroll);
         if(guestWindow)scroll.setVisibility(View.GONE);
         // Browsing always stays inside the manually selected GeckoSession.
-        LinearLayout addressBar=new LinearLayout(host);
+        addressBar=new LinearLayout(host);
         addressBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
         addressBar.setPadding(0,dp(host,5),0,dp(host,5));
-        addressInput=new EditText(host);
-        addressInput.setSingleLine(true);
-        addressInput.setTextSize(12);
-        addressInput.setTextColor(0xFFF3F4FF);
-        addressInput.setHintTextColor(0xFF9CA6C8);
-        addressInput.setHint("网址 / 粘贴验证链接");
-        addressInput.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        addressInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
-        addressInput.setPadding(dp(host,10),0,dp(host,7),0);
-        addressInput.setBackground(surface(0xFF1B2443,10,host));
-        addressInput.setOnEditorActionListener((v,action,event)->{
-            if(action==android.view.inputmethod.EditorInfo.IME_ACTION_GO ||
-                (event!=null && event.getKeyCode()==android.view.KeyEvent.KEYCODE_ENTER &&
-                 event.getAction()==android.view.KeyEvent.ACTION_DOWN)){
-                navigateTo(addressInput.getText().toString());return true;
-            }
-            return false;
-        });
-        addressInput.setLongClickable(true);
-        addressBar.addView(addressInput,new LinearLayout.LayoutParams(0,dp(host,44),1f));
-        Button pasteUrl=button("粘贴");
-        pasteUrl.setContentDescription("仅在你点击后从当前系统资料剪贴板粘贴网址");
-        pasteUrl.setOnClickListener(v->{
-            addressInput.requestFocus();
-            if(!addressInput.onTextContextMenuItem(android.R.id.paste))
-                android.widget.Toast.makeText(host,
-                    "剪贴板为空或系统限制粘贴",android.widget.Toast.LENGTH_SHORT).show();
-        });
-        addressBar.addView(pasteUrl,
-            new LinearLayout.LayoutParams(dp(host,48),dp(host,44)));
-        Button go=button("前往");
-        go.setOnClickListener(v->navigateTo(addressInput.getText().toString()));
-        addressBar.addView(go,new LinearLayout.LayoutParams(dp(host,50),dp(host,44)));
-        Button forward=button("前进");
-        forward.setOnClickListener(v->callSession("goForward"));
-        addressBar.addView(forward,new LinearLayout.LayoutParams(dp(host,50),dp(host,44)));
-        Button home=button("主页");
-        home.setOnClickListener(v->navigateTo(AccountBrowserSlots.home(provider)));
-        addressBar.addView(home,new LinearLayout.LayoutParams(dp(host,50),dp(host,44)));
         details.addView(addressBar);
         state=new TextView(host);state.setTextColor(0xFF86E8EE);
         state.setTextSize(11);
@@ -869,6 +848,7 @@ final class IsolatedGeckoBrowser {
      */
     private void showNativeAccountMenu(View anchor){
         if(guestWindow)return;
+        final GeckoWindowScope scope=windowScope;
         PopupMenu menu=new PopupMenu(host,anchor);
         menu.getMenu().add(0,1,0,"切换账号空间（手动）");
         menu.getMenu().add(0,2,1,"当前空间设置");
@@ -885,6 +865,8 @@ final class IsolatedGeckoBrowser {
         menu.getMenu().add(0,14,12,"🦊 FoxyProxy · 快速切换代理");
         menu.getMenu().add(0,15,13,"当前空间 · 出口 IP 检测");
         menu.setOnMenuItemClickListener(item->{
+            if(scope!=windowScope||activeBrowser!=this)return true;
+            if(item.getItemId()!=1&&(scope==null||!scope.getAsBoolean()))return true;
             switch(item.getItemId()){
                 case 12:generateForPage();return true;
                 case 13:fillSavedForPage();return true;
@@ -906,8 +888,9 @@ final class IsolatedGeckoBrowser {
                     if(session!=null&&selected>=0){
                         final Object probeSession=session;
                         final int probeSlot=selected;
+                        final java.util.function.BooleanSupplier page=scope.currentPage();
                         final String probeContext=
-                            AccountBrowserStore.contextId(host,provider,probeSlot);
+                            AccountBrowserStore.savedContextId(host,provider,probeSlot);
                         new AlertDialog.Builder(host)
                             .setTitle("检测网站识别的浏览器时区")
                             .setMessage("在同一个 GeckoSession 打开 BrowserLeaks。"+
@@ -920,11 +903,11 @@ final class IsolatedGeckoBrowser {
                                     // Dialog confirmation can outlive a manual
                                     // account switch or live window handoff.
                                     // Never redirect another session.
-                                    if(session!=probeSession||
+                                    if(!page.getAsBoolean()||session!=probeSession||
                                         selected!=probeSlot||
                                         !dialog.isShowing()||
                                         !probeContext.equals(
-                                            AccountBrowserStore.contextId(
+                                            AccountBrowserStore.savedContextId(
                                                 host,provider,probeSlot))||
                                         !GeckoLiveWindowHandoff.owns(probeSession)){
                                         state.setText("账号空间已变化，时区检测已取消");
@@ -961,11 +944,13 @@ final class IsolatedGeckoBrowser {
 
     private void checkCurrentProxyIp(){
         final Object owner=session;
-        if(owner==null||!ownsLiveSession(owner))return;
+        if(owner==null||!ownsLiveSession(owner)||windowScope==null)return;
+        final java.util.function.BooleanSupplier page=windowScope.currentPage();
         new AlertDialog.Builder(host).setTitle("检测当前账号实际出口 IP")
             .setMessage("将离开当前网页并在同一 GeckoSession 打开 api.ipify.org；未保存的草稿可能丢失。检测服务会看到出口 IP，不发送账号或密码。")
             .setNegativeButton("取消",null)
             .setPositiveButton("检测",(d,w)->{
+                if(!page.getAsBoolean())return;
                 if(session==owner&&ownsLiveSession(owner))navigateTo(FoxyProxyDiagnostics.IP_TEST);
             }).show();
     }
@@ -1036,6 +1021,7 @@ final class IsolatedGeckoBrowser {
 
     private void showFullscreenActions(){
         if(!fullscreenMode)return;
+        final GeckoWindowScope scope=windowScope;
         PopupMenu menu=new PopupMenu(host,fullscreenExit);
         menu.setGravity(android.view.Gravity.END);
         menu.getMenu().add(0,1,0,"输入网址 / 验证链接");
@@ -1053,6 +1039,8 @@ final class IsolatedGeckoBrowser {
         menu.getMenu().add(0,14,11,"🦊 FoxyProxy · 快速切换代理");
         menu.getMenu().add(0,15,12,"当前空间 · 出口 IP 检测");
         menu.setOnMenuItemClickListener(item->{
+            if(scope!=windowScope||activeBrowser!=this)return true;
+            if(item.getItemId()!=5&&(scope==null||!scope.getAsBoolean()))return true;
             switch(item.getItemId()){
                 case 12:generateForPage();return true;
                 case 13:fillSavedForPage();return true;
@@ -1084,14 +1072,77 @@ final class IsolatedGeckoBrowser {
         menu.show();
     }
 
+    private void bindAddress(GeckoWindowScope scope){
+        // Never reuse the previous editor or its InputConnection after a switch.
+        final AccountInput addressInput=new AccountInput(host,scope);
+        this.addressInput=addressInput;
+        addressInput.setSingleLine(true);
+        addressInput.setTextSize(12);
+        addressInput.setTextColor(0xFFF3F4FF);
+        addressInput.setHintTextColor(0xFF9CA6C8);
+        addressInput.setHint("网址 / 粘贴验证链接");
+        addressInput.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        addressInput.setImeOptions(addressInput.getImeOptions()|android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        addressInput.setPadding(dp(host,10),0,dp(host,7),0);
+        addressInput.setBackground(surface(0xFF1B2443,10,host));
+        addressInput.setOnEditorActionListener((v,action,event)->{
+            if(action==android.view.inputmethod.EditorInfo.IME_ACTION_GO ||
+                (event!=null && event.getKeyCode()==android.view.KeyEvent.KEYCODE_ENTER &&
+                 event.getAction()==android.view.KeyEvent.ACTION_DOWN)){
+                if(addressInput==this.addressInput&&addressInput.current()&&
+                    addressInput.hasWindowFocus())navigateTo(addressInput.getText().toString());
+                return true;
+            }
+            return false;
+        });
+        addressInput.setLongClickable(true);
+        addressBar.addView(addressInput,new LinearLayout.LayoutParams(0,dp(host,44),1f));
+        Button pasteUrl=button("粘贴");
+        pasteUrl.setContentDescription("仅在你点击后从当前系统资料剪贴板粘贴网址");
+        pasteUrl.setFilterTouchesWhenObscured(true);
+        pasteUrl.setOnClickListener(v->{
+            if(!addressInput.current()){addressInput.discard();return;}
+            addressInput.requestFocus();
+            if(!addressInput.onTextContextMenuItem(android.R.id.paste))
+                android.widget.Toast.makeText(host,
+                    "剪贴板为空或系统限制粘贴",android.widget.Toast.LENGTH_SHORT).show();
+        });
+        addressBar.addView(pasteUrl,
+            new LinearLayout.LayoutParams(dp(host,48),dp(host,44)));
+        Button go=button("前往");
+        go.setFilterTouchesWhenObscured(true);
+        go.setOnClickListener(v->{
+            if(addressInput.current())navigateTo(addressInput.getText().toString());
+        });
+        addressBar.addView(go,new LinearLayout.LayoutParams(dp(host,50),dp(host,44)));
+        Button forward=button("前进");
+        forward.setOnClickListener(v->{if(scope.getAsBoolean())callSession("goForward");});
+        addressBar.addView(forward,new LinearLayout.LayoutParams(dp(host,50),dp(host,44)));
+        Button home=button("主页");
+        home.setOnClickListener(v->{if(scope.getAsBoolean())navigateTo(AccountBrowserSlots.home(provider));});
+        addressBar.addView(home,new LinearLayout.LayoutParams(dp(host,50),dp(host,44)));
+    }
+
+    private void revokeWindow(){
+        if(windowScope!=null)windowScope.close();
+        windowScope=null;
+        if(addressPrompt!=null)addressPrompt.dismiss();
+        if(addressInput!=null)addressInput.discard();
+        addressInput=null;
+        addressBar.removeAllViews();
+    }
+
     private void confirmExternalBrowser(){
+        if(windowScope==null||!windowScope.getAsBoolean())return;
+        final java.util.function.BooleanSupplier page=windowScope.currentPage();
         String link=currentUrl==null?AccountBrowserSlots.home(provider):currentUrl;
         if(!(link.startsWith("https://") || link.startsWith("http://")))return;
-        new AlertDialog.Builder(host).setTitle("切换至系统浏览器")
-            .setMessage("将手动打开当前网页。外部应用可能由 Android 工作资料或个人资料中的浏览器处理，不能保证仍处于此账号空间；不传递 Cookie，但外部浏览器可能要求重新登录。请自行核对目标应用。")
+        AlertDialog prompt=new AlertDialog.Builder(host).setTitle("切换至系统浏览器")
+            .setMessage("将手动打开当前网页。外部应用可能由 Android 工作资料或个人资料中的浏览器处理，不能保证仍处于此账号空间。完整网址可能含有验证码或登录凭据，请核对目标应用，勿转交敏感链接。")
             .setNegativeButton("取消",null)
             .setPositiveButton("打开",(d,which)->{
                 try{
+                    if(!page.getAsBoolean()||host.isFinishing()||host.isDestroyed())return;
                     android.content.Intent intent=new android.content.Intent(
                         android.content.Intent.ACTION_VIEW,android.net.Uri.parse(link));
                     intent.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
@@ -1100,12 +1151,17 @@ final class IsolatedGeckoBrowser {
                     new AlertDialog.Builder(host).setMessage("未找到可打开此网址的系统浏览器。")
                         .setPositiveButton("确定",null).show();
                 }
-            }).show();
+            }).create();
+        addressPrompt=prompt;
+        prompt.setOnDismissListener(d->{if(addressPrompt==prompt)addressPrompt=null;});
+        prompt.show();
     }
 
     /** Full-screen controls never create a second session or call an API. */
     private void showAddressDialog(){
-        EditText entry=new EditText(host);
+        if(windowScope==null||!windowScope.getAsBoolean())return;
+        final java.util.function.BooleanSupplier page=windowScope.currentPage();
+        AccountInput entry=new AccountInput(host,page);
         entry.setSingleLine(true);
         entry.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         entry.setText(currentUrl==null?AccountBrowserSlots.home(provider):currentUrl);
@@ -1114,8 +1170,15 @@ final class IsolatedGeckoBrowser {
             .setMessage("仅支持 HTTP/HTTPS。验证码需自行查看和填写。")
             .setView(entry).setNegativeButton("取消",null)
             .setNeutralButton("浏览器检查",(d,w)->showBrowserEnvironment())
-            .setPositiveButton("打开",(d,w)->navigateTo(entry.getText().toString())).create();
+            .setPositiveButton("打开",(d,w)->{
+                if(page.getAsBoolean())navigateTo(entry.getText().toString());
+            }).create();
+        addressPrompt=prompt;
+        if(prompt.getWindow()!=null)prompt.getWindow().addFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SECURE);
         prompt.setOnDismissListener(v->{
+            if(addressPrompt==prompt)addressPrompt=null;
+            entry.discard();
             Window w=dialog.getWindow();
             if(fullscreenMode && w!=null)
                 w.getDecorView().post(()->{
@@ -1180,6 +1243,7 @@ final class IsolatedGeckoBrowser {
      * No injection, polling DOM, silent reload or login-state inference.
      */
     private void followClaudePageProgress(Object ownedSession,Class<?> sessionClass){
+        final GeckoWindowScope scope=windowScope;
         // ProgressDelegate covers *all* allowlisted platforms, not just Claude.
         // Browser loading success is NOT evidence that SPA hydration, OAuth,
         // anti-bot checks or account sign-in completed.
@@ -1193,9 +1257,11 @@ final class IsolatedGeckoBrowser {
                     if("hashCode".equals(event))return System.identityHashCode(proxy);
                     if("equals".equals(event))return args!=null&&args.length>0&&proxy==args[0];
                     if("toString".equals(event))return "OmniGateAllProviderLoadState";
-                    if(args==null||args.length<2||args[0]!=ownedSession)return null;
+                    if(args==null||args.length<2||args[0]!=ownedSession||
+                        !scope.getAsBoolean())return null;
                     if("onPageStart".equals(event)){
                         if(session==ownedSession){
+                            scope.pageChanged();
                             GeckoPlaybackPermissions.pageChanged(ownedSession,
                                 args[1] instanceof String?(String)args[1]:null);
                             committedPasswordPage=null;passwordPageEpoch++;
@@ -1257,6 +1323,8 @@ final class IsolatedGeckoBrowser {
             GeckoBrowserTransfers.blockSessionFileUploads(ownedSession);
             android.util.Log.w("OmniGateBrowser",
                 "all_provider_page_progress_gate_unavailable",unsupported);
+            scope.close();
+            throw new IllegalStateException("page_guard_unavailable",unsupported);
         }
     }
 
@@ -1273,6 +1341,9 @@ final class IsolatedGeckoBrowser {
             }
             state.setText("内容进程已关闭；请手动重新打开该账号空间");
             return;
+        }
+        if(windowScope==null||!windowScope.getAsBoolean()){
+            state.setText("当前账号或窗口无法核对，已停止导航，请重新打开");return;
         }
         String raw=typed==null?"":typed.trim();
         String url=raw;
@@ -1299,6 +1370,8 @@ final class IsolatedGeckoBrowser {
             return;
         }
         try{
+            windowScope.pageChanged();
+            committedPasswordPage=null;passwordPageEpoch++;
             GeckoPlaybackPermissions.pageChanged(session,url);
             GeckoBrowserTransfers.cancelSession(host,session);
             pageProgress.request(session);
@@ -1316,6 +1389,7 @@ final class IsolatedGeckoBrowser {
     }
     private void followCurrentLocation(Object ownedSession,Class<?> sessionClass,
             int currentSlot){
+        final GeckoWindowScope scope=windowScope;
         try{
             // Captured on page creation: changing this toggle never silently
             // reloads an existing authenticated session.
@@ -1332,13 +1406,13 @@ final class IsolatedGeckoBrowser {
                         // shared/default context when a website opens a window.
                         return null;
                     }
-                    if("onLoadRequest".equals(method.getName())&&args!=null&&
-                        args.length>=2&&args[0]==ownedSession)
-                        return GeckoAccountNavigationGuard.intercept(args[1],
-                            ()->GeckoLiveWindowHandoff.owns(ownedSession),strict);
+                    if("onLoadRequest".equals(method.getName())||
+                        "onSubframeLoadRequest".equals(method.getName()))
+                        return scope.intercept(args,strict);
+                    if(!scope.getAsBoolean())return null;
                     if("onLoadError".equals(method.getName())&&
                             args!=null&&args.length>=3&&args[0]==ownedSession){
-                        if(session==ownedSession){GeckoPlaybackPermissions.pageChanged(ownedSession);committedPasswordPage=null;passwordPageEpoch++;}
+                        if(session==ownedSession){scope.pageChanged();GeckoPlaybackPermissions.pageChanged(ownedSession);committedPasswordPage=null;passwordPageEpoch++;}
                         Object failure=args[2];
                         String reason=GeckoPageFailureUi.detail(failure);
                         host.runOnUiThread(()->{
@@ -1354,10 +1428,12 @@ final class IsolatedGeckoBrowser {
                     }
                     if("onLocationChange".equals(method.getName()) &&
                         args!=null && args.length>1 && args[0]==ownedSession && args[1] instanceof String){
-                        if(session==ownedSession){committedPasswordPage=(String)args[1];passwordPageEpoch++;}
+                        if(session==ownedSession){scope.pageChanged();committedPasswordPage=(String)args[1];passwordPageEpoch++;}
                         String current=(String)args[1];
                         if(session==ownedSession)GeckoPlaybackPermissions.pageCommitted(ownedSession,current);
+                        final java.util.function.BooleanSupplier page=scope.currentPage();
                         host.runOnUiThread(()->{
+                            if(!page.getAsBoolean())return;
                             if(session==ownedSession)siteChip.setText(BrowserViewport.siteLabel(current));
                             if(session==ownedSession &&
                               (current.startsWith("http://")||current.startsWith("https://"))){
@@ -1371,12 +1447,16 @@ final class IsolatedGeckoBrowser {
                     return null;
                 });
             sessionClass.getMethod("setNavigationDelegate",nav).invoke(ownedSession,listener);
+            if(sessionClass.getMethod("getNavigationDelegate").invoke(ownedSession)!=listener)
+                throw new IllegalStateException("navigation_owner_mismatch");
         }catch(Throwable unsupported){
             // Without a proven navigation observer, file selection cannot
             // safely be completed after a same-session page redirect.
             GeckoBrowserTransfers.blockSessionFileUploads(ownedSession);
             android.util.Log.w("OmniGateWebFiles",
                 "manual_navigation_upload_gate_unavailable",unsupported);
+            scope.close();
+            throw new IllegalStateException("navigation_guard_unavailable",unsupported);
         }
     }
     private Button button(String name){
@@ -1404,7 +1484,7 @@ final class IsolatedGeckoBrowser {
     private void toggleTools(){
         if(fullscreenMode)return;
         boolean expand=toolsPanel.getVisibility()!=View.VISIBLE;
-        if(!expand&&addressInput.hasFocus()){
+        if(!expand&&addressInput!=null&&addressInput.hasFocus()){
             addressInput.clearFocus();
             android.view.inputmethod.InputMethodManager ime=
                 (android.view.inputmethod.InputMethodManager)host.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -1828,8 +1908,9 @@ final class IsolatedGeckoBrowser {
             display.addView((View)visual,0,new FrameLayout.LayoutParams(-1,-1));
             BrowserSessionOwner scoped=new BrowserSessionOwner(host,provider,index,id,guestWindow,
                 ()->GeckoLiveWindowHandoff.owns(created));
-            GeckoSelectionControls.fullPage(created,host,(View)visual,
-                ()->ownsLiveSession(created)&&scoped.getAsBoolean());
+            windowScope=new GeckoWindowScope(scoped,created,visual,runtime);
+            bindAddress(windowScope);
+            GeckoSelectionControls.fullPage(created,host,(View)visual,windowScope);
             followCurrentLocation(created,sessionClass,index);
             followClaudePageProgress(created,sessionClass);
             if(!guestWindow)GeckoVaultFormHint.install(created,()->committedPasswordPage,
@@ -1850,7 +1931,7 @@ final class IsolatedGeckoBrowser {
                         catch(RuntimeException rejected){return false;}
                     });
                 });
-            GeckoScopedPermissionGate.install(host,created,id,guestWindow,scoped);
+            GeckoScopedPermissionGate.install(host,created,id,guestWindow,windowScope);
             GeckoBrowserDownloads.attach(host,created,id,guestWindow,scoped,
                 event->{
                     if(session!=created||!dialog.isShowing())return;
@@ -1861,6 +1942,7 @@ final class IsolatedGeckoBrowser {
                         " · Gecko 内容进程终止；请手动点“主页”重建此账号网页。"+
                         " Cookie 和账号空间 ID 未清理，未自动重发请求");
                 });
+            windowScope.activate();
             FoxyProxyDiagnostics.tabActive(created,true);
             navigateTo(AccountBrowserSlots.home(provider));
             if(!guestWindow)AccountBrowserStore.select(host,provider,index);
@@ -1880,8 +1962,12 @@ final class IsolatedGeckoBrowser {
         }
     }
     private void callSession(String method){
-        if(session==null)return;
+        if(windowScope==null||!windowScope.getAsBoolean())return;
         try{
+            windowScope.pageChanged();
+            committedPasswordPage=null;passwordPageEpoch++;
+            GeckoPlaybackPermissions.pageChanged(session);
+            GeckoBrowserTransfers.cancelSession(host,session);
             if("reload".equals(method))pageProgress.request(session);
             session.getClass().getMethod(method).invoke(session);
         }
@@ -1901,7 +1987,7 @@ final class IsolatedGeckoBrowser {
         session=null;geckoView=null;selected=-1;currentUrl=null;guestContextId=null;
         setAccountChip(-1);
         siteChip.setText("网址");
-        addressInput.setText("");
+        revokeWindow();
         committedPasswordPage=null;passwordPageEpoch++;passwordRuntime=null;
         lastPageFailure=null;contentProcessTerminated=false;
         if(view!=null){

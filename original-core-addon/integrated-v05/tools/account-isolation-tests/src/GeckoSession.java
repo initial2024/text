@@ -6,6 +6,8 @@ public final class GeckoSession {
   public String getContextId(){return id;}
   public Boolean getUsePrivateMode(){return mode;}
  }
+ public boolean open=true;
+ public boolean isOpen(){return open;}
  private final Settings settings=new Settings();
  public Settings getSettings(){return settings;}
  public interface ContentDelegate { void onExternalResponse(Object s,Object r); }

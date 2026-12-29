@@ -25,6 +25,17 @@ final class BrowserSessionOwner implements BooleanSupplier {
         return guest?slot==-1&&GuestFileLease.active(id):
             AccountBrowserStore.owns(app,provider,slot,id);
     }
+    /** UI thread only. Never infer the effective Gecko mode from a slot number. */
+    boolean matches(Object session){
+        if(session==null||!getAsBoolean())return false;
+        try{
+            Object settings=session.getClass().getMethod("getSettings").invoke(session);
+            return id.equals(settings.getClass().getMethod("getContextId").invoke(settings))&&
+                Boolean.valueOf(guest).equals(settings.getClass()
+                    .getMethod("getUsePrivateMode").invoke(settings))&&
+                Boolean.TRUE.equals(session.getClass().getMethod("isOpen").invoke(session));
+        }catch(Exception unavailable){return false;}
+    }
     boolean liveOnly(){
         try{return live.getAsBoolean();}
         catch(RuntimeException closed){return false;}

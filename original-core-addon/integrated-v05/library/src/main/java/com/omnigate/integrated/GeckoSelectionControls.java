@@ -21,7 +21,7 @@ final class GeckoSelectionControls {
     private static final String TAG="OmniGateGeckoSelection";
     private GeckoSelectionControls(){}
 
-    static void overlay(Object owned,View anchor,BooleanSupplier owner,
+    static void overlay(Object owned,View anchor,GeckoWindowScope owner,
             Runnable makeFocusable){
         if(owned==null||anchor==null||owner==null||makeFocusable==null)
             throw new IllegalArgumentException("selection_owner_missing");
@@ -49,6 +49,7 @@ final class GeckoSelectionControls {
                     if(!"onShowActionRequest".equals(name)||
                         args==null||args.length<2||args[0]!=owned||
                         !owner.getAsBoolean())return null;
+                    final BooleanSupplier page=owner.currentPage();
                     Object selection=args[1];
                     if(selection==null||!anchor.isAttachedToWindow())return null;
                     if(active[0]!=null){active[0].dismiss();active[0]=null;}
@@ -84,6 +85,7 @@ final class GeckoSelectionControls {
                             try{
                                 if(active[0]!=popup||!anchor.isAttachedToWindow()||
                                     !anchor.hasWindowFocus()||!owner.getAsBoolean())return;
+                                if(!page.getAsBoolean())return;
                                 if(Boolean.TRUE.equals(available.invoke(selection,actions[index])))
                                     selection.getClass().getMethod("execute",String.class)
                                         .invoke(selection,actions[index]);
@@ -115,7 +117,7 @@ final class GeckoSelectionControls {
     }
 
     /** The full-page browser is a Dialog, not the underlying Activity window. */
-    static void fullPage(Object owned,Activity host,View anchor,BooleanSupplier owner){
+    static void fullPage(Object owned,Activity host,View anchor,GeckoWindowScope owner){
         if(host==null||host.isFinishing()||host.isDestroyed())
             throw new IllegalArgumentException("page_selection_owner_missing");
         overlay(owned,anchor,owner,()->{});

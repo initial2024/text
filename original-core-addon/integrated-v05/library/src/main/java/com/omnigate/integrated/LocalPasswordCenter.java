@@ -482,7 +482,9 @@ final class LocalPasswordCenter {
         if(!same(a,p,slot,id))return;
         LinearLayout root=new LinearLayout(a);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(24,12,24,12);
-        EditText site=new EditText(a),user=new EditText(a),pass=new EditText(a);
+        java.util.function.BooleanSupplier owner=()->same(a,p,slot,id);
+        AccountInput site=new AccountInput(a,owner),user=new AccountInput(a,owner),
+            pass=new AccountInput(a,owner);
         site.setHint("https://example.com");site.setSingleLine(true);
         user.setHint("用户名 / 邮箱");user.setSingleLine(true);
         pass.setHint("密码");pass.setSingleLine(true);
@@ -494,7 +496,9 @@ final class LocalPasswordCenter {
         android.widget.Button paste=new android.widget.Button(a);
         paste.setText("粘贴密码");paste.setFilterTouchesWhenObscured(true);root.addView(paste);
         paste.setOnClickListener(v->{
-            if(!same(a,p,slot,id)||!pass.isAttachedToWindow())return;
+            if(!pass.current()||!pass.isAttachedToWindow()){
+                site.discard();user.discard();pass.discard();return;
+            }
             pass.requestFocus();
             if(!pass.onTextContextMenuItem(android.R.id.paste))
                 msg(a,"系统剪贴板为空或当前工作资料禁止粘贴");

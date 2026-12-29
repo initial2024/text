@@ -96,7 +96,8 @@ final class LocalProviderSummaryUi {
     }
     private static void copyAfterReview(Activity a,String provider,
             List<LocalContextLedger.Contribution> participants,String text){
-        EditText preview=new EditText(a);
+        AccountInput preview=new AccountInput(a,()->!a.isDestroyed()&&!a.isFinishing()&&
+            LocalContextLedger.current(a,provider,participants));
         protect(preview);
         preview.setText(text);
         preview.setSingleLine(false);
@@ -133,6 +134,10 @@ final class LocalProviderSummaryUi {
                     android.os.PersistableBundle flags=new android.os.PersistableBundle();
                     flags.putBoolean("android.content.extra.IS_SENSITIVE",true);
                     clip.getDescription().setExtras(flags);
+                    if(!preview.current()){
+                        preview.discard();dialog.dismiss();
+                        message(a,"参与账号或授权已变化，已取消复制");return;
+                    }
                     cb.setPrimaryClip(clip);
                     dialog.dismiss();
                     message(a,"已复制；请自行粘贴并发送，未自动调用模型");
@@ -197,7 +202,8 @@ final class LocalProviderSummaryUi {
                 " · 保存的摘要："+(hasSaved
                     ?"有（加密）":"无"));
             body.addView(label);
-            EditText field=new EditText(a);
+            AccountInput field=new AccountInput(a,()->!a.isDestroyed()&&!a.isFinishing()&&
+                LocalContextLedger.current(a,provider,participants));
             protect(field);
             field.setSingleLine(false);
             field.setMinLines(3);
@@ -214,7 +220,12 @@ final class LocalProviderSummaryUi {
             for(Button b:new Button[]{paste,read,save,erase})
                 buttons.addView(b,new LinearLayout.LayoutParams(0,-2,1));
             body.addView(buttons);
+            paste.setFilterTouchesWhenObscured(true);
             paste.setOnClickListener(v->{
+                if(!field.current()){
+                    for(EditText old:fields)old.setText("");
+                    message(a,"参与账号或授权已变化，请重新打开");return;
+                }
                 field.requestFocus();
                 if(!field.onTextContextMenuItem(android.R.id.paste))
                     message(a,"系统未允许粘贴，请长按输入框使用粘贴");

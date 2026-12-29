@@ -16,8 +16,34 @@ assert "adoptLiveOverlay(" in browser
 assert "adoptLiveBrowser(" in overlay
 assert "returnLivePage()" in overlay
 assert "GeckoLiveWindowHandoff.move(" in browser and "GeckoLiveWindowHandoff.move(" in overlay
-assert browser.count("()->GeckoLiveWindowHandoff.owns(created)") == 3
-assert overlay.count("()->GeckoLiveWindowHandoff.owns(created)") >= 3
+# The shared transfer owner follows a live handoff. Native input, navigation
+# and selection must instead get a fresh scope on both initial load and return.
+for code in (browser,overlay):
+    assert "()->GeckoLiveWindowHandoff.owns(created)" in code
+    assert "new BrowserSessionOwner(" in code
+    assert "GeckoBrowserTransfers.attachFilePrompt(" in code and "created,id,scoped" in code.replace(" ","").replace("\n","")
+    assert "GeckoBrowserDownloads.attach(" in code and "GeckoScopedPermissionGate.install(" in code
+    assert code.count("new GeckoWindowScope(")==2
+    assert code.count("windowScope.activate()")==2
+    assert "setVisibility(View.INVISIBLE)" in code
+    assert code.count("bindAddress(")==3
+    assert "windowScope.close()" in code and "addressInput.discard()" in code
+    assert "addressBar.removeAllViews()" in code and "scope.intercept(args,strict)" in code
+    assert '"onLoadRequest"' in code and '"onSubframeLoadRequest"' in code
+    assert 'getMethod("getNavigationDelegate")' in code
+    assert "scope.pageChanged()" in code
+opening=overlay.split("private static void openAccount(int slot)",1)[1].split("private static void initializeAccount",1)[0]
+assert opening.index("savedContextId(")<opening.index("releaseSession();")<opening.index("initializeAccount(slot);")
+assert opening.index("catch(Exception|Error failed)")<opening.rindex("releaseSession();")
+for code,start,home in ((overlay,"private static void initializeAccount","navigate(AccountBrowserSlots.home("),
+                        (browser,"private void open(int index)","navigateTo(AccountBrowserSlots.home(")):
+    init=code.split(start,1)[1]
+    assert init.index("GeckoScopedPermissionGate.install(")<init.index("windowScope.activate()")<init.index(home)
+    assert init.index("GeckoSelectionControls.")<init.index("windowScope.activate()")
+assert "buildQuickPanel(scope)" in overlay and "root.removeView(quickPanel)" in overlay
+assert overlay.count("quickCurrent(scope)")>=5
+assert "windowScope.currentPage()" in browser and "if(!page.getAsBoolean()" in browser
+assert "if(url!=addressInput||!addressExpanded||!url.current())return;" in overlay
 assert "getMethod(\"releaseSession\")" in browser
 assert "detach.invoke(sourceView)" in bridge
 assert "rollback_owner_not_restored" in bridge
