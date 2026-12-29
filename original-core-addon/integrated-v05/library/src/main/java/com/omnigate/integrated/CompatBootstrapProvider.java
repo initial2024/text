@@ -25,6 +25,8 @@ public final class CompatBootstrapProvider extends ContentProvider {
         if(ctx==null)return false;
         Context app=ctx.getApplicationContext();
         GatewayApp.initialize(app);
+        AccountBrowserStore.scheduleProtection(app);
+        GuestFileLease.start(app);
         // Explicit opt-in, pre-runtime environmental experiment. Must run
         // before any auto-start path may initialize the ORIGINAL GeckoRuntime.
         // Does not create a runtime and does not alter a live Gecko process.

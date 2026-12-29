@@ -58,7 +58,7 @@ final class GeckoBrowserTransfers {
     static void attachFilePrompt(Context context,Object ownedSession,
             String contextId,BooleanSupplier ownerCurrent,
             java.util.function.Consumer<Object> localSaveOffer){
-        if(!AccountBrowserSlots.validContextId(contextId))
+        if(!AccountBrowserSlots.validSessionId(contextId))
             throw new IllegalArgumentException("upload_context_invalid");
         try {
             Class<?> promptDelegate=Class.forName(

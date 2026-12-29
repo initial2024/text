@@ -15,7 +15,7 @@ assert "fold.setText(value?\"◈\":\"—\")" in overlay
 assert 'AccountBrowserStore.contextId(app,selectedProvider,slot)' in overlay
 assert 'AccountBrowserStore.contextId(host,provider,index)' in browser
 assert 'return value;' in store and 'assertUniqueOwner(p,provider,index,value)' in store
-assert 'guestWindow?AccountBrowserSlots.newContextId()' in browser
+assert 'guestWindow?GuestFileLease.begin(host)' in browser
 assert 'GeckoLiveWindowHandoff.move(sourceView,nextView,existing,id)' in overlay
 geometry=overlay.split("private static void applyWindowGeometry()",1)[1].split("private static void updateFoldMemoryState",1)[0]
 for forbidden in ("loadUri", "reload(", "releaseSession", "newContextId", "evaluateJavascript"):

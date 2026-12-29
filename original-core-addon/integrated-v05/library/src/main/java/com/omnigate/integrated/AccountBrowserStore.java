@@ -105,23 +105,105 @@ final class AccountBrowserStore {
             int n=p.getInt(provider+".count",2);
             if(n<1||n>AccountBrowserSlots.MAX_SLOTS)
                 throw new IllegalStateException("invalid_saved_slot_count");
-            for(int i=0;i<n;i++){
+            for(int i=0;i<AccountBrowserSlots.MAX_SLOTS;i++){
                 if(provider.equals(owner)&&i==slot)continue;
                 String other=p.getString(provider+"."+i,null);
-                if(contextId.equals(other))
+                if(contextId.equals(other)||contextId.equals(p.getString(GUARD+provider+"."+i,null)))
                     throw new IllegalStateException("duplicate_gecko_context_owner");
             }
         }
+    }
+    // This is a second ownership record, not a credential or a backup of the profile.
+    // A separate, monotonic use marker. Never keep retired IDs in this file.
+    private static SharedPreferences history(Context c){
+        return c.getApplicationContext().getSharedPreferences(
+            "omnigate_used_slots_v1",Context.MODE_PRIVATE);
+    }
+    private static void markUsed(Context c,String key){
+        SharedPreferences h=history(c);
+        if(!h.contains(key)&&!h.edit().putBoolean(key,true).commit())
+            throw new IllegalStateException("slot_history_unavailable");
+    }
+    static synchronized boolean owns(Context c,String provider,int slot,String id){
+        if(!AccountBrowserSlots.validContextId(id))return false;
+        try{return id.equals(savedContextId(c,provider,slot));}
+        catch(RuntimeException inconsistent){return false;}
+    }
+    private static final String GUARD="owner.v2.";
+    private static void verifyGuard(SharedPreferences p,String key,String id){
+        if(p.contains(GUARD+key)&&(id==null||!id.equals(p.getString(GUARD+key,null))))
+            throw new IllegalStateException("account_owner_mismatch");
+    }
+    static void scheduleProtection(Context app){
+        try{new Thread(()->protectExisting(app),"account-owner-check").start();}
+        catch(RuntimeException failed){android.util.Log.w("OmniPawsRegistry","owner_snapshot_deferred");}
+    }
+    static synchronized void protectExisting(Context c){
+        try{
+            SharedPreferences p=prefs(c);
+            SharedPreferences.Editor editor=p.edit();
+            SharedPreferences used=history(c);
+            SharedPreferences.Editor flags=used.edit();
+            boolean flagPending=false,pending=false;
+            for(String provider:AccountBrowserSlots.PROVIDERS){
+                int n=count(c,provider);
+                for(int i=0;i<n;i++){
+                    String k=provider+"."+i;
+                    if((p.contains(k)||p.contains(GUARD+k))&&!used.contains(k)){
+                        flags.putBoolean(k,true);
+                        flagPending=true;
+                    }
+                    if(p.contains(GUARD+k))continue;
+                    String id=p.getString(k,null);
+                    if(!AccountBrowserSlots.validContextId(id))continue;
+                    try{assertUniqueOwner(p,provider,i,id);}
+                    catch(IllegalStateException conflict){continue;}
+                    editor.putString(GUARD+k,id);
+                    pending=true;
+                }
+            }
+            if(flagPending&&!flags.commit())throw new IllegalStateException("slot_history_unavailable");
+            if(pending&&!editor.commit())throw new IllegalStateException("owner_record_write_failed");
+        }catch(RuntimeException unavailable){
+            android.util.Log.w("OmniPawsRegistry","owner_snapshot_pending");
+        }
+    }
+    static synchronized String recoverable(Context c,String provider,int index){
+        if(index<0||index>=count(c,provider))return null;
+        SharedPreferences p=prefs(c);
+        String k=provider+"."+index;
+        if(p.contains(k))return null;
+        String id=p.getString(GUARD+k,null);
+        if(!AccountBrowserSlots.validContextId(id))return null;
+        assertUniqueOwner(p,provider,index,id);
+        return id;
+    }
+    static synchronized void restoreRegistration(Context c,String provider,int index,String expected){
+        if(expected==null||!expected.equals(recoverable(c,provider,index)))
+            throw new IllegalStateException("account_recovery_changed");
+        markUsed(c,provider+"."+index);
+        if(!prefs(c).edit().putString(provider+"."+index,expected).commit())
+            throw new IllegalStateException("account_recovery_write_failed");
+    }
+    private static void checkUnopened(Context c,SharedPreferences p,String provider,int index){
+        String key=provider+"."+index;
+        if(p.contains(provider+".selected")&&p.getInt(provider+".selected",-1)==index)
+            throw new IllegalStateException("selected_login_context_missing_preserve_data");
+        if(index>=2||history(c).contains(key)||p.contains(GUARD+key)||p.contains(key+".tracking_protection")||
+            p.contains(key+".manual_hour_events")||p.contains(key+".user_budget_utc_day")||
+            p.contains(key+".user_budget_completed"))
+            throw new IllegalStateException("login_context_missing_preserve_data");
     }
     /** Lookup for permission management; never initializes an unopened slot. */
     static synchronized String savedContextId(Context c,String provider,int index){
         if(index<0||index>=count(c,provider))return null;
         SharedPreferences p=prefs(c);
         String value=p.getString(provider+"."+index,null);
-        if(value==null)return null;
+        if(value==null){checkUnopened(c,p,provider,index);return null;}
         if(!AccountBrowserSlots.validContextId(value))
             throw new IllegalStateException("invalid_stored_context");
         assertUniqueOwner(p,provider,index,value);
+        verifyGuard(p,provider+"."+index,value);
         return value;
     }
     static synchronized String contextId(Context c,String provider,int index){
@@ -129,22 +211,18 @@ final class AccountBrowserStore {
             throw new IllegalArgumentException("slot_index");
         String key=provider+"."+index;
         SharedPreferences p=prefs(c);
-        String value=p.getString(key,null);
+        String value=savedContextId(c,provider,index);
         if(value!=null){
-            if(!AccountBrowserSlots.validContextId(value))
-                throw new IllegalStateException("invalid_stored_context");
-            assertUniqueOwner(p,provider,index,value);
+            markUsed(c,key);
+            if(!p.contains(GUARD+key)&&!p.edit().putString(GUARD+key,value).commit())
+                throw new IllegalStateException("owner_record_write_failed");
             return value;
         }
-        // A previously selected account must never silently receive a NEW
-        // context on restoration/corruption, leaving its login inaccessible.
-        if(p.contains(provider+".selected") &&
-            p.getInt(provider+".selected",-1)==index)
-            throw new IllegalStateException("selected_login_context_missing_preserve_data");
         String created=AccountBrowserSlots.newContextId();
         assertUniqueOwner(p,provider,index,created);
-        if(!p.edit().putString(key,created).commit())
+        if(!p.edit().putString(GUARD+key,created).putString(key,created).commit())
             throw new IllegalStateException("context_persistence_failed");
+        markUsed(c,key);
         return created;
     }
     /**
@@ -154,12 +232,17 @@ final class AccountBrowserStore {
     static synchronized void rotateContext(Context c,String provider,
             int slot,String expectedOldId){
         String key=provider+"."+slot;
-        String actual=contextId(c,provider,slot);
-        if(!actual.equals(expectedOldId))
+        String actual=savedContextId(c,provider,slot);
+        if(actual==null||!actual.equals(expectedOldId))
             throw new IllegalStateException("concurrent_context_change");
+        markUsed(c,key);
         String replacement=AccountBrowserSlots.newContextId();
+        assertUniqueOwner(prefs(c),provider,slot,replacement);
         String usage=key+".user_budget_";
         if(!prefs(c).edit().putString(key,replacement)
+                .putString(GUARD+key,replacement)
+                .remove("strict_nav."+expectedOldId).remove("low_memory_on_fold."+expectedOldId)
+                .remove(key+".tracking_protection")
                 .remove(usage+"utc_day").remove(usage+"completed")
                 .remove(key+".manual_hour_events")
                 .remove("clock_timezone."+expectedOldId)
@@ -178,13 +261,20 @@ final class AccountBrowserStore {
         String saved=p.getString(key,null);
         if(saved!=null&&!AccountBrowserSlots.validContextId(saved))
             throw new IllegalStateException("orphaned_context_invalid_preserve_data");
+        verifyGuard(p,key,saved);
+        if(saved==null&&history(c).contains(key))
+            throw new IllegalStateException("orphaned_slot_missing_preserve_data");
         String id=saved!=null?saved:AccountBrowserSlots.newContextId();
         assertUniqueOwner(p,provider,n,id);
         // Single atomic preference transaction: capacity and context owner
         // cannot be persisted independently. Existing slots are untouched.
         if(!p.edit().putInt(provider+".count",n+1)
-                .putString(key,id).commit())
+                .putString(GUARD+key,id).putString(key,id).commit())
             throw new IllegalStateException("slot_context_atomic_persistence_failed");
+        // Slot and count have already committed. Never signal a failed create
+        // after that point, or a retry could allocate an additional slot.
+        try{markUsed(c,key);}
+        catch(RuntimeException deferred){android.util.Log.w("OmniPawsRegistry","history_pending");}
         return n;
     }
     static synchronized int selected(Context c,String provider){
@@ -272,7 +362,7 @@ final class AccountBrowserStore {
         return Math.floorDiv(nowMs,86_400_000L);
     }
     static synchronized int usesToday(Context c,String provider,int slot,long nowMs) {
-        contextId(c,provider,slot);
+        if(savedContextId(c,provider,slot)==null)return 0;
         SharedPreferences p=prefs(c);
         String prefix=provider+"."+slot+".user_budget_";
         if(p.getLong(prefix+"utc_day",Long.MIN_VALUE)!=utcDay(nowMs))
@@ -287,7 +377,7 @@ final class AccountBrowserStore {
      */
     /** Sliding sixty-minute window of MANUALLY confirmed completed turns. */
     static synchronized int usesLastHour(Context c,String provider,int slot,long nowMs){
-        contextId(c,provider,slot);
+        if(savedContextId(c,provider,slot)==null)return 0;
         return SlidingHourAcknowledgements.count(
             prefs(c).getString(provider+"."+slot+".manual_hour_events",""),nowMs);
     }
@@ -298,6 +388,7 @@ final class AccountBrowserStore {
     }
     static synchronized int recordUserFinishedTurn(
             Context c,String provider,int slot,long nowMs) {
+        if(savedContextId(c,provider,slot)==null)throw new IllegalStateException("unopened_slot");
         int before=usesToday(c,provider,slot,nowMs);
         if(before==Integer.MAX_VALUE)
             throw new IllegalStateException("usage_counter_overflow");

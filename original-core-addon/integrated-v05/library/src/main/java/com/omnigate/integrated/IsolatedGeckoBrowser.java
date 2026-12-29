@@ -975,9 +975,16 @@ final class IsolatedGeckoBrowser {
             state.setText("当前空间尚未打开文件管理");return;
         }
         android.content.Intent intent=new android.content.Intent(host,GeckoDownloadManagerActivity.class);
-        intent.putExtra(GeckoDownloadManagerActivity.EXTRA_CONTEXT,guestWindow ? guestContextId :
-            AccountBrowserStore.contextId(host,provider,selected));
-        if(guestWindow)intent.putExtra(GeckoDownloadManagerActivity.EXTRA_GUEST,true);
+        if(guestWindow){
+            intent.putExtra(GeckoDownloadManagerActivity.EXTRA_CONTEXT,guestContextId);
+            intent.putExtra(GeckoDownloadManagerActivity.EXTRA_GUEST,true);
+        }else{
+            try{
+                String ownerId=AccountBrowserStore.savedContextId(host,provider,selected);
+                if(ownerId==null){state.setText("请先核对空间登记");return;}
+                GeckoDownloadManagerActivity.bind(intent,provider,selected,ownerId);
+            }catch(RuntimeException invalid){state.setText("请先核对空间登记");return;}
+        }
         host.startActivity(intent);
     }
 
@@ -1420,6 +1427,13 @@ final class IsolatedGeckoBrowser {
         }
     }
     private void refreshLocalBudget(){
+        try{renderLocalBudget();}
+        catch(RuntimeException blocked){
+            // A damaged sibling must not prevent opening a healthy login.
+            localBudgetState.setText("暂时无法核对次数，请到账号管理检查空间登记。");
+        }
+    }
+    private void renderLocalBudget(){
         if(AccountBrowserSlots.browserOnly(provider)){
             localBudgetState.setText("Claude 仅浏览器：登录信息保存在所选的 Gecko 隔离存储中；不读取或调用 API。");
             return;
@@ -1722,6 +1736,13 @@ final class IsolatedGeckoBrowser {
         return existing;
     }
     private void open(int index){
+        if(!guestWindow){
+            try{AccountBrowserStore.savedContextId(host,provider,index);}
+            catch(RuntimeException blocked){
+                state.setText("空间登记异常，请先在账号管理中核对。已保留当前网页。");
+                return;
+            }
+        }
         releaseSession();
         if(sessionCloseFailed){
             state.setText("旧网页会话关闭失败；已禁止切换账号空间。请重启应用后检查登录状态。");
@@ -1732,10 +1753,10 @@ final class IsolatedGeckoBrowser {
                 throw new IllegalArgumentException("session_mode_mismatch");
             // Guest IDs are never persisted in AccountBrowserStore. A new
             // guest visit always gets a fresh context even on the same phone.
-            String id=guestWindow?AccountBrowserSlots.newContextId():
+            String id=guestWindow?GuestFileLease.begin(host):
                 AccountBrowserStore.contextId(host,provider,index);
             if(guestWindow)guestContextId=id;
-            if(!AccountBrowserSlots.validContextId(id))
+            if(!AccountBrowserSlots.validSessionId(id)||guestWindow!=AccountBrowserSlots.isGuestId(id))
                 throw new IllegalStateException("gecko_context_id_invalid");
             Object runtime=existingRuntime();
             if(!GeckoEmptyLoginStorage.install(runtime))
@@ -1842,7 +1863,7 @@ final class IsolatedGeckoBrowser {
         }catch(Throwable failed){
             releaseSession();
             state.setText("无法启动隔离浏览器："+failed.getClass().getSimpleName()+
-                "；先打开原版模型网页。不会回退到共享 Cookie 的浏览器。");
+                "；请在账号管理检查空间登记，或先打开原版模型网页。不会回退到共享 Cookie 的浏览器。");
         }
     }
     private void callSession(String method){
@@ -1905,11 +1926,6 @@ final class IsolatedGeckoBrowser {
                     .invoke(storage,guestId);
             }catch(Throwable unavailable){
                 android.util.Log.w("OmniGateBrowser","guest_context_clear_unavailable");
-            }
-            try{
-                GeckoBrowserDownloads.clearContextFiles(host,guestId);
-            }catch(java.io.IOException cannotErase){
-                android.util.Log.w("OmniGateBrowser","guest_download_erase_failed");
             }
         }
         if(view instanceof View)display.removeView((View)view);

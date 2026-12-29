@@ -129,7 +129,7 @@ public final class GeckoFilePickerActivity extends Activity {
         if(staging||completed)return;
         staging=true;
         final String id=GeckoBrowserTransfers.pendingContextId(token);
-        if(!AccountBrowserSlots.validContextId(id)){
+        if(!AccountBrowserSlots.validSessionId(id)){
             showFailure("FILE_PROMPT_EXPIRED");
             return;
         }

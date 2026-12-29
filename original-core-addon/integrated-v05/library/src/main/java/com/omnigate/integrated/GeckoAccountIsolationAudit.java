@@ -46,10 +46,11 @@ final class GeckoAccountIsolationAudit {
                 String id;
                 try{id=p.getString(provider+"."+i,null);}
                 catch(RuntimeException bad){invalid++;continue;}
-                if(id==null||id.length()==0){unopened++;continue;}
+                boolean valid=true;
+                try{AccountBrowserStore.savedContextId(c,provider,i);}
+                catch(RuntimeException blocked){invalid++;valid=false;if(id==null)continue;}
+                if(id==null){unopened++;continue;}
                 initialized++;
-                boolean valid=AccountBrowserSlots.validContextId(id);
-                if(!valid)invalid++;
                 if(!seen.add(id))duplicate++;
                 if(provider.equals(focus)&&i==focusSlot){
                     focusedInitialized=true;
@@ -86,7 +87,7 @@ final class GeckoAccountIsolationAudit {
             "\n尚未打开的空间："+unopened+
             "\n无效登记："+invalid+
             "\n重复 ID："+duplicate+
-            "\n当前槽位已初始化："+(focusedInitialized?"是":"否（首次打开再生成）")+
+            "\n当前槽位已初始化："+(focusedInitialized?"是":"否（登记异常时请先核对）")+
             "\n本地账号空间识别码："+localCode(focusId)+
             "\n此码仅用于本机核对，不是网站 Browser ID；正常重启、换 IP 不应改变。"+
             "\n当前槽位 ID 合法："+(focusedInitialized?(focusedValid?"是":"否"):"尚无记录")+

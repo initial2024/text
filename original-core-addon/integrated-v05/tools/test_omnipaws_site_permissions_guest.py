@@ -32,6 +32,10 @@ assert 'ownsGuestContext(contextId)' in files and 'if(!available()||result!=RESU
 assert 'ACTION_CREATE_DOCUMENT' in files and 'putExtra(GeckoDownloadManagerActivity.EXTRA_GUEST,true)' in browser
 assert 'GeckoDownloadResponsePolicy.displaySource(info[1])' in approval
 assert 'GeckoUploadStaging.retireGuest(host,guestId)' in browser
-assert 'retiredGuests.contains(id)' in upload and 'clearContext(app,id)' in upload
+assert 'retiredGuests.contains(id)' in upload and 'GuestFileLease.finish(app,id)' in upload
 print("OMNIPAWS_NATIVE_SITE_REVOCATION_AND_GUEST_FILE_SOURCE=PASS")
 print("OMNIPAWS_ANDROID_GECKO_PERMISSION_AND_GUEST_SAF=NOT_TESTED")
+lease = (root / 'GuestFileLease.java').read_text()
+assert 'GeckoUploadStaging.clearContext(c,id)' in lease and 'GeckoBrowserDownloads.clearContextFiles(c,id)' in lease
+assert 'if(!AccountBrowserSlots.isGuestId(id))throw' in lease and 'channel.tryLock()' in lease
+assert 'GuestFileLease.start(app)' in (root / 'CompatBootstrapProvider.java').read_text()

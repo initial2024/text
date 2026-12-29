@@ -268,6 +268,29 @@ final class AccountManagerUi {
             if(!note.isEmpty())add(block,text("备注："+note,12,0xFFBBC7E0),2);
             LinearLayout links=new LinearLayout(host);
             block.addView(links);
+            try{
+                String prior=AccountBrowserStore.recoverable(host,provider,slot);
+                if(prior!=null){
+                    action(links,"恢复原空间登记",()->new AlertDialog.Builder(host)
+                        .setTitle("恢复 "+provider+"/"+(slot+1)+" 的原登记？")
+                        .setMessage("只补回这个空间原来的编号。不会创建新空间或清除数据。登录是否有效仍由网站决定。")
+                        .setNegativeButton("取消",null)
+                        .setPositiveButton("恢复登记",(d,w)->{
+                            try{
+                                AccountBrowserStore.restoreRegistration(host,provider,slot,prior);
+                                toast("已恢复原登记，请打开网页核对");
+                            }catch(RuntimeException error){toast("无法确认恢复结果，请保留备份并重新检查");}
+                            render();
+                        }).show());
+                    add(rows,block,7);
+                    return;
+                }
+                AccountBrowserStore.savedContextId(host,provider,slot);
+            }catch(RuntimeException conflict){
+                add(block,text("登记异常，已暂停打开。请保留原数据和备份。",12,0xFFFFD299),2);
+                add(rows,block,7);
+                return;
+            }
             action(links,"打开网页",()->{
                 dialog.dismiss();IsolatedGeckoBrowser.show(host,provider,slot);
             });
@@ -460,6 +483,36 @@ final class AccountManagerUi {
                     if(selected.contains(key(p,i)))out.add(new Target(p,i));
             return out;
         }
+        private void confirmErase(Target only,String expected,boolean full){
+            String phrase=(full?"重置 ":"")+only.provider+"/"+(only.slot+1);
+            EditText typed=new EditText(host);
+            typed.setSingleLine(true);
+            typed.setTextColor(Color.BLACK);
+            typed.setHint("输入 "+phrase+" 确认");
+            new AlertDialog.Builder(host)
+                .setTitle("危险：永久清理 "+phrase+" 登录与下载？")
+                .setMessage("会清除指定 Gecko 账号的 Cookie、站点数据、私有下载、上传暂存及此空间的独立密码库，恢复隐私默认设置。"+
+                    (full?"还将删除名称、备注、标签和额度状态。":"保留名称、备注、标签和额度状态。")+
+                    "普通切换、关闭、更新 APK 不需要此操作。"+
+                    "原有账号不能在新工作资料自动迁移；其他空间不受影响。")
+                .setView(typed)
+                .setNegativeButton("保留当前账号",null)
+                .setPositiveButton("确认清理",(d,w)->{
+                    if(!phrase.equals(typed.getText().toString().trim())){
+                        toast("确认文字不匹配，账号数据保持原状");
+                        return;
+                    }
+                    try{
+                        AccountStorageCleaner.clearWholeContext(
+                            host,only.provider,only.slot,expected,full);
+                        toast("该空间的清理已提交；不代表物理擦除完成");
+                    }catch(Exception error){
+                        toast("清理未完成，部分数据可能已清除，请核对后再操作");
+                    }
+                    selected.clear();
+                    render();
+                }).show();
+        }
         private void confirm(boolean erase){
             ArrayList<Target> list=targets();
             if(list.isEmpty()){toast("先选择一个账号");return;}
@@ -470,33 +523,15 @@ final class AccountManagerUi {
                     return;
                 }
                 Target only=list.get(0);
-                String phrase=only.provider+"/"+(only.slot+1);
-                EditText typed=new EditText(host);
-                typed.setSingleLine(true);
-                typed.setTextColor(Color.BLACK);
-                typed.setHint("输入 "+phrase+" 确认");
+                final String expected;
+                try{expected=AccountBrowserStore.savedContextId(host,only.provider,only.slot);}
+                catch(RuntimeException blocked){toast("登记异常，已阻止清理");return;}
+                if(expected==null){toast("尚未打开的空间无需清理");return;}
                 new AlertDialog.Builder(host)
-                    .setTitle("危险：永久清理 "+phrase+" 登录与下载？")
-                    .setMessage("会清除指定 Gecko 账号的 Cookie、站点数据、私有下载及此空间的独立密码库。"+
-                        "普通切换、关闭、更新 APK 不需要此操作。"+
-                        "原有账号不能在新工作资料自动迁移；其他空间不受影响。")
-                    .setView(typed)
-                    .setNegativeButton("保留当前账号",null)
-                    .setPositiveButton("确认清理",(d,w)->{
-                        if(!phrase.equals(typed.getText().toString().trim())){
-                            toast("确认文字不匹配，账号数据保持原状");
-                            return;
-                        }
-                        try{
-                            AccountStorageCleaner.clearWholeContext(
-                                host,only.provider,only.slot);
-                            toast("该空间的清理已提交；不代表物理擦除完成");
-                        }catch(Exception error){
-                            toast("清理失败；没有自动替换其它空间");
-                        }
-                        selected.clear();
-                        render();
-                    }).show();
+                    .setTitle("仅处理 "+only.provider+"/"+(only.slot+1))
+                    .setItems(new String[]{"清除登录与文件，保留账号资料","完整重置，连同名称、备注、标签和额度状态一起清除"},
+                        (d,choice)->confirmErase(only,expected,choice==1))
+                    .setNegativeButton("取消",null).show();
                 return;
             }
             new AlertDialog.Builder(host)

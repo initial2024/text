@@ -1062,8 +1062,13 @@ public final class ClaudeFloatingOverlay {
             if(item.getItemId()==105){
                 if(app!=null&&selected>=0){
                     Intent intent=new Intent(app,GeckoDownloadManagerActivity.class);
-                    intent.putExtra(GeckoDownloadManagerActivity.EXTRA_CONTEXT,
-                        AccountBrowserStore.contextId(app,selectedProvider,selected));
+                    try{
+                        String ownerId=AccountBrowserStore.savedContextId(app,selectedProvider,selected);
+                        if(ownerId==null)return true;
+                        GeckoDownloadManagerActivity.bind(intent,selectedProvider,selected,ownerId);
+                    }catch(RuntimeException invalid){
+                        Toast.makeText(app,"请先核对空间登记",Toast.LENGTH_LONG).show();return true;
+                    }
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     app.startActivity(intent);
                 }

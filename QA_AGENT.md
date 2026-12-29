@@ -277,3 +277,19 @@ A REGISTER `OK` is not sufficient for PASS.
 8. The UI must state that automatic continuation is enabled by default.
 9. A second or third context limit must continue through the same bounded handoff logic.
 10. Runtime PASS requires a real provider-side context-limit reproduction; build/static checks alone are not an E2E PASS.
+
+## Q. OmniPaws 账号空间长期验收指引
+
+适用于 `original-core-addon/integrated-v05` 中的 OmniPaws 兼容层。上方历史版本的验收记录留作追溯。核对当前行为时，先查 [账号隔离说明](original-core-addon/integrated-v05/OGPROFILE01_MULTIPLE_ISOLATED_ACCOUNTS.md) 和 [网页权限说明](original-core-addon/integrated-v05/OGWEBSEC01_FAIL_CLOSED_PERMISSIONS.md)。
+
+1. 先确认项目和基线。仓库为 `initial2024/text`。本轮源自 PR #31 的 `a8fac0b7680711cdf997c6b63b72e1fd9cc33237`。后续从已包含修复的最新有效提交继续，先检查分支差异，避免回退已有改动。
+2. 按当次任务区分源码维护和发布。只要求源码时，独立分支提交，避开自动打包流程。不要同时生成、签名、发布或安装 APK。保留应用身份、原有账号路径、登录状态及独立密码库。绝不把密钥、账号备份、完整空间编号、Cookie 或个人文件提交到仓库。
+3. 使用临时目录和合成数据。运行下方脚本，核对每个检查结果及明确标注的未测项。脚本只做本地 Java 与 Python 检查，要求 Bash、Python 3、JDK 17 或 21。禁止以跳过断言或降低隔离标准换取通过。
+
+```bash
+bash original-core-addon/integrated-v05/tools/account-isolation-tests/run.sh
+```
+
+4. 必测场景包括已选和未选空间登记损坏、重复归属、主登记丢失、用户确认后编号变化、临时访客强停、并发文件锁、符号链接、下载导出回调和权限异步回调。核对相邻账号的原数据，不能只看目标空间的返回值。
+5. 外部项目仅作设计参考。分别审查来源、权限、安装器、依赖及更新链。不把插件、注入器、外部可执行文件或远程更新机制引入本项目。
+6. 报告中区分源码检查、JVM 模拟、Android 编译、真机覆盖安装和服务端会话有效性。真实验收需要独立测试设备和测试账号。不得用主力手机的在用账号做清除验证。

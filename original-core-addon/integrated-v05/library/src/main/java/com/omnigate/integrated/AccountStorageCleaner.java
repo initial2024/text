@@ -15,9 +15,16 @@ final class AccountStorageCleaner {
             throw new IllegalStateException("gecko_session_owner_unverified");
         return overlay||closed;
     }
-    static void clearWholeContext(Context c,String provider,int slot) throws Exception{
-        final String oldId=AccountBrowserStore.contextId(c,provider,slot);
-        if(!AccountBrowserSlots.validContextId(oldId))
+    static void clearWholeContext(Context c,String provider,int slot,
+            String expected,boolean fullReset) throws Exception{
+        synchronized(AccountBrowserStore.class){
+            eraseConfirmed(c,provider,slot,expected,fullReset);
+        }
+    }
+    private static void eraseConfirmed(Context c,String provider,int slot,
+            String expected,boolean fullReset)throws Exception{
+        final String oldId=AccountBrowserStore.savedContextId(c,provider,slot);
+        if(!AccountBrowserSlots.validContextId(oldId)||!oldId.equals(expected))
             throw new IllegalStateException("invalid_account_context");
         // Fail closed when the original GeckoRuntime is unavailable.
         Class<?> runtimeClass=Class.forName("org.mozilla.geckoview.GeckoRuntime");
@@ -28,6 +35,8 @@ final class AccountStorageCleaner {
         // The open page must be closed BEFORE clearing. Other account IDs
         // remain open and keep their own cookies, indexedDB and storage.
         closeCurrentPage(provider,slot);
+        if(!oldId.equals(AccountBrowserStore.savedContextId(c,provider,slot)))
+            throw new IllegalStateException("concurrent_context_change");
         Object storage=runtimeClass.getMethod("getStorageController").invoke(runtime);
         storage.getClass().getMethod("clearDataForSessionContext",String.class)
             .invoke(storage,oldId);
@@ -45,5 +54,6 @@ final class AccountStorageCleaner {
         // so the deleted context cannot be re-opened through this slot.
         LocalPasswordCenter.erase(c,oldId);
         AccountBrowserStore.rotateContext(c,provider,slot,oldId);
+        if(fullReset)AccountMetadataStore.resetSlot(c,provider,slot);
     }
 }

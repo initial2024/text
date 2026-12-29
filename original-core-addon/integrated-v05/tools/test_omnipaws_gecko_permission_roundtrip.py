@@ -144,13 +144,21 @@ public class StorageController {
 import android.app.Activity;
 class AccountBrowserStore {
     static String owner;
+    static boolean owns(Activity a,String p,int i,String id){
+        return id!=null&&id.equals(owner)&&"chatgpt".equals(p)&&i==0;
+    }
     static String savedContextId(Activity a,String p,int i){return owner;}
     static String contextId(Activity a,String p,int i){return owner;}
     static int count(Activity a,String p){return 2;}
 }''',
     'com.omnigate.integrated.AccountStorageCleaner': '''
 class AccountStorageCleaner {
-    static boolean closeCurrentPage(String p,int i){throw new AssertionError("cannot close on site revoke");}
+    static boolean allowReset;
+    static int closes;
+    static boolean closeCurrentPage(String p,int i){
+        if(!allowReset)throw new AssertionError("cannot close on site revoke");
+        closes++;return true;
+    }
 }''',
     'com.omnigate.integrated.Test': '''
 import android.app.Activity;
@@ -242,9 +250,9 @@ public final class Test {
                 muted.value==2 && foreign.value==1 && cross.value==2 && privateGrant.value==2,"exact targeted reset");
         verify(!request(p(A,u,4)).done,"prompt after revoke");
         latest.negative.onClick(latest,0);
-        open(A,u,true);
+        String guestId=AccountBrowserSlots.newGuestId();open(guestId,u,true);
         int priorReads=storage.reads;
-        ContentPermission g=p(A,u,5);g.privateMode=true;
+        ContentPermission g=p(guestId,u,5);g.privateMode=true;
         verify(!request(g).done && storage.reads==priorReads,"guest does not read normal records");
         open(A,u,false);
         storage.error=true;
@@ -265,6 +273,31 @@ public final class Test {
         verify(!waiting.done && latest.message.contains("无法核对"),"slow reply cannot grant behind dialog");
         GeckoPlaybackPermissions.close(session);
         verify(waiting.value==3,"close cancels request");
+        latest=null;
+        AccountBrowserStore.owner=null;
+        GeckoScopedPermissionGate.offerReset(host,"chatgpt",0);
+        verify(latest==null,"no permission dialog on unopened slot");
+        AccountStorageCleaner.allowReset=true;
+        AccountBrowserStore.owner=A;
+        int prior=storage.writes;
+        GeckoScopedPermissionGate.offerReset(host,"chatgpt",0);
+        AccountBrowserStore.owner=B;
+        latest.positive.onClick(latest,0);
+        verify(AccountStorageCleaner.closes==0&&storage.writes==prior,"stale consent did not close replacement");
+        AccountBrowserStore.owner=A;
+        storage.defer=true;
+        GeckoScopedPermissionGate.offerReset(host,"chatgpt",0);
+        latest.positive.onClick(latest,0);
+        AccountBrowserStore.owner=B;
+        GeckoResult.release.run();
+        verify(AccountStorageCleaner.closes==1&&storage.writes==prior,"stale async permission list discarded");
+        AccountBrowserStore.owner=A;
+        storage.defer=false;
+        GeckoScopedPermissionGate.offerReset(host,"chatgpt",0);
+        latest.positive.onClick(latest,0);
+        verify(saved.value==3&&muted.value==3&&cross.value==3,"reset current regular records");
+        verify(foreign.value==1&&privateGrant.value==2,"foreign and private grants unchanged");
+        verify(storage.writes==prior+3,"only matching grants mutated");
         System.out.println("GECKO_PERMISSION_ROUNDTRIP_FAKE_API_PASS="+checks);
     }
 }'''

@@ -40,9 +40,11 @@ final class GeckoUploadStaging {
     private GeckoUploadStaging(){}
 
     private static File root(Context c,String id)throws IOException{
-        if(!AccountBrowserSlots.validContextId(id))
+        if(!AccountBrowserSlots.validSessionId(id))
             throw new IOException("upload_context_invalid");
-        return new File(new File(c.getCacheDir(),"gecko_upload_stage"),id);
+        File base=new File(c.getCacheDir(),"gecko_upload_stage");
+        if(Files.isSymbolicLink(base.toPath()))throw new IOException("unsafe_upload_root");
+        return new File(base,id);
     }
     private static void checkDirectory(File dir)throws IOException{
         if(Files.isSymbolicLink(dir.toPath())||!dir.isDirectory())
@@ -196,21 +198,15 @@ final class GeckoUploadStaging {
     }
 
     /** The retired marker precedes disk I/O and outlives any delayed picker callback. */
+    static boolean retired(String id){return retiredGuests.contains(id);}
     static void retireGuest(Context c,String id){
-        if(!AccountBrowserSlots.validContextId(id)||!retiredGuests.add(id))return;
+        if(!AccountBrowserSlots.isGuestId(id)||!retiredGuests.add(id))return;
         Context app=c.getApplicationContext();
-        new Thread(()->{
-            for(int attempt=0;attempt<2;attempt++){
-                try{clearContext(app,id);return;}
-                catch(IOException failure){
-                    if(attempt==0){
-                        try{Thread.sleep(300L);}catch(InterruptedException stop){
-                            Thread.currentThread().interrupt();return;
-                        }
-                    }else android.util.Log.w("OmniPawsGuest","guest_upload_cleanup_incomplete");
-                }
-            }
-        },"omnipaws-guest-upload-cleanup").start();
+        try{new Thread(()->GuestFileLease.finish(app,id),"guest-file-retire").start();}
+        catch(RuntimeException failed){
+            // The marker survives process exit. Never fall back to a broader cleanup.
+            android.util.Log.w("OmniPawsGuest","retire_deferred");
+        }
     }
 
     /** Scoped account erasure. Never traverse a symlink or another context. */

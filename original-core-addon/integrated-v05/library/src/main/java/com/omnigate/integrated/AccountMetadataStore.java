@@ -39,6 +39,12 @@ final class AccountMetadataStore {
             throw new IllegalArgumentException("invalid_character");
         return s;
     }
+    static void resetSlot(Context c,String provider,int slot){
+        String k=key(c,provider,slot);
+        if(!store(c).edit().remove(k+".name").remove(k+".note")
+            .remove(k+".account_tags").remove(k+".until").remove(k+".quota_label").commit())
+            throw new IllegalStateException("metadata_reset_failed");
+    }
     static String name(Context c,String provider,int slot){
         String s=store(c).getString(key(c,provider,slot)+".name","");
         return s.isEmpty()?"账号 "+(slot+1):s;

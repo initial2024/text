@@ -39,7 +39,7 @@ final class GeckoScopedPermissionGate {
     }
     static boolean install(Context c,Object ownedSession,String contextId,boolean guest,BooleanSupplier owner){
         if(c==null||ownedSession==null||owner==null||
-            !AccountBrowserSlots.validContextId(contextId))
+            !AccountBrowserSlots.validSessionId(contextId)||guest!=AccountBrowserSlots.isGuestId(contextId))
             throw new IllegalArgumentException("site_permission_context_invalid");
         try {
             final GeckoPlaybackPermissions.Prompt prompts = c instanceof Activity
@@ -103,7 +103,16 @@ final class GeckoScopedPermissionGate {
         if(activity==null||activity.isFinishing()||activity.isDestroyed()||
             !AccountBrowserSlots.supported(provider)||
             slot<0||slot>=AccountBrowserStore.count(activity,provider))return;
-        final String id=AccountBrowserStore.contextId(activity,provider,slot);
+        final String id;
+        try{id=AccountBrowserStore.savedContextId(activity,provider,slot);}
+        catch(RuntimeException invalid){
+            Toast.makeText(activity,"空间登记异常，请先核对账号",Toast.LENGTH_LONG).show();
+            return;
+        }
+        if(id==null){
+            Toast.makeText(activity,"尚未打开的空间无需重置",Toast.LENGTH_LONG).show();
+            return;
+        }
         new AlertDialog.Builder(activity)
             .setTitle("重置当前账号空间的网页权限")
             .setMessage("仅重置此 Gecko 账号空间已保存的网页允许/拒绝记录，"+
@@ -114,9 +123,16 @@ final class GeckoScopedPermissionGate {
             .setPositiveButton("关闭当前网页并重置",(d,w)->resetStored(activity,id,provider,slot))
             .show();
     }
+    private static void checkOwner(Activity activity,String id,String provider,int slot){
+        if(activity.isFinishing()||activity.isDestroyed()||
+           !AccountBrowserStore.owns(activity,provider,slot,id))
+            throw new IllegalStateException("permission_owner_changed");
+    }
     private static void resetStored(Activity activity,String id,String provider,int slot){
         try{
+            checkOwner(activity,id,provider,slot);
             AccountStorageCleaner.closeCurrentPage(provider,slot);
+            checkOwner(activity,id,provider,slot);
             Class<?> runtime=load("org.mozilla.geckoview.GeckoRuntime");
             java.lang.reflect.Method getter=runtime.getDeclaredMethod("getInstance");
             getter.setAccessible(true);
@@ -135,15 +151,20 @@ final class GeckoScopedPermissionGate {
                     try{
                         if(args==null||args.length!=1||!(args[0] instanceof java.util.List))
                             throw new IllegalStateException("invalid_permission_list");
+                        checkOwner(activity,id,provider,slot);
                         java.util.List<?> perms=(java.util.List<?>)args[0];
                         if(perms.size()>4096)throw new IllegalStateException("permission_list_too_large");
                         for(Object p:perms){
                             if(p==null||!content.isInstance(p))continue;
                             String actual=(String)content.getField("contextId").get(p);
-                            if(!id.equals(actual))continue;
-                            storage.getClass().getMethod("setPermission",content,int.class)
-                                .invoke(storage,p,prompt);
-                            count++;
+                            if(!id.equals(actual)||content.getField("privateMode").getBoolean(p))continue;
+                            if(content.getField("value").getInt(p)==prompt)continue;
+                            synchronized(AccountBrowserStore.class){
+                                checkOwner(activity,id,provider,slot);
+                                storage.getClass().getMethod("setPermission",content,int.class)
+                                    .invoke(storage,p,prompt);
+                                count++;
+                            }
                         }
                         final int updated=count;
                         activity.runOnUiThread(()->Toast.makeText(activity,

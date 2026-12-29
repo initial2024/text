@@ -14,7 +14,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.OutputStream;
 
 /**
@@ -27,7 +26,26 @@ public final class GeckoDownloadManagerActivity extends Activity {
     private String contextId;
     private boolean guest;
     static final String EXTRA_GUEST="og_guest_files";
-    private boolean available(){return !guest||IsolatedGeckoBrowser.ownsGuestContext(contextId);}
+    private String provider;
+    private int slot=-1;
+    private static final String PROVIDER="og_download_provider", SLOT="og_download_slot";
+    static void bind(Intent intent,String provider,int slot,String id){
+        intent.putExtra(EXTRA_CONTEXT,id);
+        intent.putExtra(PROVIDER,provider);
+        intent.putExtra(SLOT,slot);
+    }
+    private volatile boolean closed;
+    private boolean available(){
+        if(closed)return false;
+        return guest ? provider==null&&slot==-1&&AccountBrowserSlots.isGuestId(contextId)&&
+            IsolatedGeckoBrowser.ownsGuestContext(contextId)
+            : AccountBrowserStore.owns(this,provider,slot,contextId);
+    }
+    @Override protected void onDestroy(){
+        closed=true;
+        refreshHandler.removeCallbacks(liveRefresh);
+        super.onDestroy();
+    }
     private String exportFilename;
     private LinearLayout list;
     private final Handler refreshHandler=new Handler(Looper.getMainLooper());
@@ -41,6 +59,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
     private final Runnable liveRefresh=new Runnable(){
         @Override public void run(){
             if(!managerVisible||contextId==null||isFinishing()||isDestroyed())return;
+            if(!available()){finish();return;}
             String current=GeckoBrowserDownloads.lastStatus(
                 GeckoDownloadManagerActivity.this,contextId);
             if(!current.equals(lastPolledStatus)){
@@ -63,7 +82,9 @@ public final class GeckoDownloadManagerActivity extends Activity {
         super.onCreate(state);
         contextId=getIntent().getStringExtra(EXTRA_CONTEXT);
         guest=getIntent().getBooleanExtra(EXTRA_GUEST,false);
-        if(!AccountBrowserSlots.validContextId(contextId)||!available()){finish();return;}
+        provider=getIntent().getStringExtra(PROVIDER);
+        slot=getIntent().getIntExtra(SLOT,-1);
+        if(!AccountBrowserSlots.validSessionId(contextId)||!available()){finish();return;}
         // Android can recreate this Activity while the system document
         // picker is open. Preserve ONLY the locally chosen file basename.
         if(state!=null)exportFilename=state.getString("og_export_file");
@@ -162,6 +183,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
                 .setMessage(file.getName()+"\n此操作不可撤销，不影响其他账号空间。")
                 .setNegativeButton("取消",null)
                 .setPositiveButton("删除",(d,w)->{
+                    if(!available()){finish();return;}
                     boolean removed=GeckoBrowserDownloads.delete(this,contextId,file.getName());
                     Toast.makeText(this,removed?"已删除":"删除失败",Toast.LENGTH_SHORT).show();
                     render();
@@ -173,15 +195,17 @@ public final class GeckoDownloadManagerActivity extends Activity {
     }
     private void cleanupOldPartials(){
         final String ownedContext=contextId;
-        if(!AccountBrowserSlots.validContextId(ownedContext))return;
+        if(!AccountBrowserSlots.validSessionId(ownedContext)||!available())return;
         new Thread(()->{
             long reclaimed=0;
             boolean success=false;
             try{
+                if(!workerOwned())return;
                 long now=System.currentTimeMillis();
                 reclaimed=GeckoBrowserDownloads.cleanOldPartials(
                     getApplicationContext(),ownedContext,now);
                 // At least 24h old and only after explicit confirmation.
+                if(!workerOwned())return;
                 reclaimed+=GeckoUploadStaging.cleanOld(
                     getApplicationContext(),ownedContext,now);
                 success=true;
@@ -200,10 +224,15 @@ public final class GeckoDownloadManagerActivity extends Activity {
             });
         },"omnigate-clean-old-download-partials").start();
     }
+    // Guest UI ownership is checked on the main thread. Workers use the
+    // in-process lease instead of querying Android views off the UI thread.
+    private boolean workerOwned(){
+        return !closed&&(guest?GuestFileLease.active(contextId):
+            AccountBrowserStore.owns(this,provider,slot,contextId));
+    }
     private void exportFile(String name){
         if(!available()||!GeckoBrowserDownloads.cleanName(name).equals(name))return;
-        File file=new File(GeckoBrowserDownloads.directory(this,contextId),name);
-        if(!file.isFile())return;
+        if(GeckoBrowserDownloads.finishedFile(this,contextId,name)==null)return;
         exportFilename=name;
         try{
             Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -223,15 +252,23 @@ public final class GeckoDownloadManagerActivity extends Activity {
         if(!available()||result!=RESULT_OK||name==null||data==null||data.getData()==null)return;
         Uri dest=data.getData();
         if(!"content".equals(dest.getScheme()))return;
-        File source=new File(GeckoBrowserDownloads.directory(this,contextId),name);
-        if(!GeckoBrowserDownloads.cleanName(name).equals(name)||!source.isFile())return;
+        File source=GeckoBrowserDownloads.finishedFile(this,contextId,name);
+        if(source==null)return;
         new Thread(()->{
             boolean success=false;
-            try(FileInputStream in=new FileInputStream(source);
+            if(!workerOwned()||!source.equals(GeckoBrowserDownloads.finishedFile(this,contextId,name)))return;
+            try(java.io.InputStream in=java.nio.file.Files.newInputStream(source.toPath(),
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
                 OutputStream out=getContentResolver().openOutputStream(dest,"w")){
                 if(out==null)throw new java.io.IOException("missing_destination_stream");
                 byte[] buf=new byte[16384];int n;
-                while((n=in.read(buf))!=-1)out.write(buf,0,n);
+                long sinceCheck=0;
+                while((n=in.read(buf))!=-1){
+                    if(sinceCheck==0&&!workerOwned())throw new java.io.IOException("owner_changed");
+                    out.write(buf,0,n);
+                    sinceCheck+=n;
+                    if(sinceCheck>=1024*1024)sinceCheck=0;
+                }
                 out.flush();success=true;
             }catch(Exception ignored){}
             final boolean ok=success;

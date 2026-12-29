@@ -28,6 +28,13 @@ final class AccountQuickSettings {
         if(a==null||a.isFinishing()||a.isDestroyed()||
             !AccountBrowserSlots.supported(provider)||
             slot<0||slot>=AccountBrowserStore.count(a,provider))return;
+        final String owner;
+        try{owner=AccountBrowserStore.savedContextId(a,provider,slot);}
+        catch(RuntimeException blocked){
+            feedback(a,"空间登记异常，请在账号管理中核对");
+            AccountManagerUi.show(a);
+            return;
+        }
         String title=AccountMetadataStore.name(a,provider,slot);
         String status=AccountMetadataStore.status(a,provider,slot,
             System.currentTimeMillis());
@@ -39,15 +46,15 @@ final class AccountQuickSettings {
                 status.isEmpty()?"当前未标记额度":"解除额度状态 · "+status,
                 "打开完整账号管理",
                 "按网站撤销自动播放权限（不清登录）",
-                AccountBrowserStore.trackingProtection(a,provider,slot)
+                (owner==null||AccountBrowserStore.trackingProtection(a,provider,slot))
                     ?"跟踪保护：开启（逐空间）":"跟踪保护：兼容模式（逐空间）",
                 "当前账号空间 · 下载管理 / 删除文件",
                 "本地上下文预警 / 复制交接摘要",
                 "账号隔离安全检查（只读）",
-                AccountBrowserStore.strictNavigation(a,provider,slot)
+                owner!=null&&AccountBrowserStore.strictNavigation(a,provider,slot)
                     ?"严格外部导航：已启用":"严格外部导航：未启用（兼容优先）",
                 "当前账号 · 存储 MB / 运行内存 PSS（只读）",
-                AccountBrowserStore.lowMemoryOnFold(a,provider,slot)
+                owner!=null&&AccountBrowserStore.lowMemoryOnFold(a,provider,slot)
                     ?"收起悬浮窗省内存：开启（逐账号）"
                     :"收起悬浮窗省内存：关闭（兼容优先）",
                 "当前账号 · 本地时钟（仅应用内显示）及网页时区检测",
@@ -55,6 +62,9 @@ final class AccountQuickSettings {
                 "当前账号 · 独立密码管理中心",
                  "重置此空间全部网页权限（不清登录）"
             },(d,which)->{
+                if(owner!=null&&!AccountBrowserStore.owns(a,provider,slot,owner)){
+                    feedback(a,"空间登记已变化，请重新打开设置");return;
+                }
                 if(which==0)edit(a,provider,slot);
                 if(which==1)quota(a,provider,slot);
                 if(which==2){
@@ -67,25 +77,26 @@ final class AccountQuickSettings {
                 if(which==3)AccountManagerUi.show(a);
                 if(which==4)GeckoPlaybackPermissions.showSitePermissions(a,provider,slot);
                 if(which==15)GeckoScopedPermissionGate.offerReset(a,provider,slot);
-                if(which==5)toggleTracking(a,provider,slot);
+                if(which==5)toggleTracking(a,provider,slot,owner);
                 if(which==6){
                     android.content.Intent intent=new android.content.Intent(a,
                         GeckoDownloadManagerActivity.class);
-                    intent.putExtra(GeckoDownloadManagerActivity.EXTRA_CONTEXT,
-                        AccountBrowserStore.contextId(a,provider,slot));
+                    if(owner==null){feedback(a,"尚未打开的空间没有下载");return;}
+                    GeckoDownloadManagerActivity.bind(intent,provider,slot,owner);
                     a.startActivity(intent);
                 }
                 if(which==7)LocalContextUi.show(a,provider,slot);
                 if(which==8)GeckoAccountIsolationAudit.show(a,provider,slot);
-                if(which==9)toggleStrictNavigation(a,provider,slot);
+                if(which==9)toggleStrictNavigation(a,provider,slot,owner);
                 if(which==10)GeckoStorageMemoryUi.show(a,provider,slot);
-                if(which==11)toggleFoldMemory(a,provider,slot);
+                if(which==11)toggleFoldMemory(a,provider,slot,owner);
                 if(which==12)AccountTimeZoneUi.show(a,provider,slot);
                 if(which==13)GeckoTimezoneAddonUi.showCatalog(a);
                 if(which==14)LocalPasswordCenter.launch(a,provider,slot);
             }).setNegativeButton("取消",null).show();
     }
-    private static void toggleFoldMemory(Activity a,String provider,int slot){
+    private static void toggleFoldMemory(Activity a,String provider,int slot,String owner){
+        if(owner==null){feedback(a,"请先打开该空间再更改隐私设置");return;}
         boolean on=AccountBrowserStore.lowMemoryOnFold(a,provider,slot);
         new AlertDialog.Builder(a)
             .setTitle(on?"关闭收起省内存模式？":"给这个账号开启收起省内存模式？")
@@ -101,6 +112,9 @@ final class AccountQuickSettings {
             .setNegativeButton("取消",null)
             .setPositiveButton("保存此账号设置",(d,w)->{
                 try{
+                    if(!AccountBrowserStore.owns(a,provider,slot,owner)){
+                        feedback(a,"空间已变化，未保存设置");return;
+                    }
                     AccountBrowserStore.setLowMemoryOnFold(
                         a,provider,slot,!on);
                     feedback(a,"已保存；下次收起/展开本账号悬浮窗时应用");
@@ -110,7 +124,8 @@ final class AccountQuickSettings {
             }).show();
     }
 
-    private static void toggleStrictNavigation(Activity a,String provider,int slot){
+    private static void toggleStrictNavigation(Activity a,String provider,int slot,String owner){
+        if(owner==null){feedback(a,"请先打开该空间再更改隐私设置");return;}
         boolean current=AccountBrowserStore.strictNavigation(a,provider,slot);
         new AlertDialog.Builder(a)
             .setTitle(current?"关闭严格外部导航？":"仅此账号启用严格外部导航？")
@@ -125,6 +140,9 @@ final class AccountQuickSettings {
             .setNegativeButton("取消",null)
             .setPositiveButton("保存此账号设置",(d,w)->{
                 try{
+                    if(!AccountBrowserStore.owns(a,provider,slot,owner)){
+                        feedback(a,"空间已变化，未保存设置");return;
+                    }
                     AccountBrowserStore.setStrictNavigation(a,provider,slot,!current);
                     feedback(a,"仅该空间设置已保存，重新打开当前网页后生效");
                 }catch(RuntimeException failure){
@@ -132,7 +150,8 @@ final class AccountQuickSettings {
                 }
             }).show();
     }
-    private static void toggleTracking(Activity a,String provider,int slot){
+    private static void toggleTracking(Activity a,String provider,int slot,String owner){
+        if(owner==null){feedback(a,"请先打开该空间再更改隐私设置");return;}
         boolean enabled=AccountBrowserStore.trackingProtection(a,provider,slot);
         new AlertDialog.Builder(a)
             .setTitle(enabled?"关闭此空间的跟踪保护？":"启用此空间的跟踪保护？")
@@ -145,6 +164,9 @@ final class AccountQuickSettings {
             .setNegativeButton("取消",null)
             .setPositiveButton("保存设置",(d,w)->{
                 try{
+                    if(!AccountBrowserStore.owns(a,provider,slot,owner)){
+                        feedback(a,"空间已变化，未保存设置");return;
+                    }
                     AccountBrowserStore.setTrackingProtection(a,provider,slot,!enabled);
                     feedback(a,"已保存该空间的跟踪保护偏好；关闭并手动重新打开网页后生效");
                 }catch(RuntimeException failure){feedback(a,"保存失败，设置未改变");}

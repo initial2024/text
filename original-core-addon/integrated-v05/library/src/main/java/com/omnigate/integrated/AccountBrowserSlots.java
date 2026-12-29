@@ -26,6 +26,15 @@ final class AccountBrowserSlots {
         throw new IllegalArgumentException("unknown_provider");
     }
     static String newContextId(){return "og-ctx-v1-"+UUID.randomUUID();}
+    // Deliberately disjoint from every persistent slot, including old installs.
+    static String newGuestId(){return "og-gst-v1-"+UUID.randomUUID();}
+    static boolean isGuestId(String id){
+        if(id==null||!id.startsWith("og-gst-v1-")||id.length()!=46)return false;
+        String tail=id.substring(10);
+        try{return UUID.fromString(tail).toString().equals(tail);}
+        catch(IllegalArgumentException bad){return false;}
+    }
+    static boolean validSessionId(String id){return validContextId(id)||isGuestId(id);}
     static boolean validContextId(String id){
         if(id==null||!id.startsWith("og-ctx-v1-")||id.length()!=46)return false;
         try{UUID.fromString(id.substring(10));return true;}

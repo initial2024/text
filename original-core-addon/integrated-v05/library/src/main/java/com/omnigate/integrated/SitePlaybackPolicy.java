@@ -40,7 +40,7 @@ final class SitePlaybackPolicy {
         }
         static Scope of(String profile, String uri, Kind kind) {
             String origin = SitePlaybackPolicy.origin(uri);
-            return AccountBrowserSlots.validContextId(profile) && origin != null && kind != null
+            return AccountBrowserSlots.validSessionId(profile) && origin != null && kind != null
                     ? new Scope(profile, origin, kind) : null;
         }
         @Override public boolean equals(Object obj) {

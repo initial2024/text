@@ -18,7 +18,7 @@ assert '.setNegativeButton("取消",null)' in toggle
 assert '.setPositiveButton(allow?"允许":"撤销"' in toggle
 assert '(fox?FOX_ID:ADDON_ID).equals' in addon.split("private static Boolean privatePermission",1)[1].split("private static void confirmPrivatePermission",1)[0]
 assert 'usePrivateMode",boolean.class).invoke(builder,true)' in page
-assert 'guestWindow?AccountBrowserSlots.newContextId()' in page
+assert 'guestWindow?GuestFileLease.begin(host)' in page
 assert 'clearDataForSessionContext",String.class' in page
 for code in (page,overlay):
     assert '"onPageStart"' in code and '"onProgressChange"' in code and '"onPageStop"' in code

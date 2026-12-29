@@ -59,7 +59,7 @@ final class GeckoBrowserDownloads {
             .putString(id+".history",bounded.toString()).apply();
     }
     private static void startStage(Context c,String id,String token,String stage){
-        if(!AccountBrowserSlots.validContextId(id)||token==null)return;
+        if(!AccountBrowserSlots.validSessionId(id)||token==null)return;
         synchronized(LOCK){
             if(retiredContexts.contains(id))return;
             latestTokens.put(id,token);
@@ -67,18 +67,18 @@ final class GeckoBrowserDownloads {
         }
     }
     private static void noteStage(Context c,String id,String token,String stage){
-        if(!AccountBrowserSlots.validContextId(id)||token==null)return;
+        if(!AccountBrowserSlots.validSessionId(id)||token==null)return;
         synchronized(LOCK){
             if(retiredContexts.contains(id)||!token.equals(latestTokens.get(id)))
                 return; // reject late worker after context erase/new download
             persistStage(c,id,stage);
         }
     }
-    private static void forgetStages(Context c,String id){
+    private static void forgetStages(Context c,String id)throws IOException{
         synchronized(LOCK){
             latestTokens.remove(id);
-            states(c).edit().remove(id+".stage").remove(id+".at")
-                .remove(id+".history").apply();
+            if(!states(c).edit().remove(id+".stage").remove(id+".at")
+                .remove(id+".history").commit())throw new IOException("download_history_not_removed");
         }
     }
     private static String stageLabel(String stage){
@@ -106,7 +106,7 @@ final class GeckoBrowserDownloads {
         return label;
     }
     static String lastStatus(Context c,String id){
-        if(!AccountBrowserSlots.validContextId(id))return "账号空间无效";
+        if(!AccountBrowserSlots.validSessionId(id))return "账号空间无效";
         android.content.SharedPreferences p=states(c);
         String stage=p.getString(id+".stage","NONE");
         String label=stageLabel(stage);
@@ -119,7 +119,7 @@ final class GeckoBrowserDownloads {
     /** Most recent stage transitions, newest first, without any website
      * identifiers or private filenames. Also survives a process restart. */
     static String recentHistory(Context c,String id){
-        if(!AccountBrowserSlots.validContextId(id))return "账号空间无效";
+        if(!AccountBrowserSlots.validSessionId(id))return "账号空间无效";
         String raw=states(c).getString(id+".history","");
         if(raw.isEmpty())return "暂无本机下载事件";
         String[] rows=raw.split("\n");
@@ -177,7 +177,7 @@ final class GeckoBrowserDownloads {
         }
     }
     static File directory(Context c,String id){
-        if(!AccountBrowserSlots.validContextId(id))
+        if(!AccountBrowserSlots.validSessionId(id))
             throw new IllegalArgumentException("download_context_invalid");
         // Exclude sensitive website downloads from Android Auto Backup while
         // preserving per-install/per-work-profile private storage.
@@ -225,6 +225,7 @@ final class GeckoBrowserDownloads {
     }
     static void attach(Context c,Object session,String contextId,boolean guest,BooleanSupplier owner,
             java.util.function.Consumer<String> processFailure){
+        if(guest!=AccountBrowserSlots.isGuestId(contextId))throw new IllegalArgumentException("download_owner");
         if(processFailure==null)throw new IllegalArgumentException("process_failure_listener");
         try{
             Class<?> delegate=Class.forName("org.mozilla.geckoview.GeckoSession$ContentDelegate");
@@ -253,7 +254,7 @@ final class GeckoBrowserDownloads {
                     int status=((Number)response.getClass().getField("statusCode")
                         .get(response)).intValue();
                     if(args[0]!=session||!owner.getAsBoolean()
-                       ||!AccountBrowserSlots.validContextId(contextId)
+                       ||!AccountBrowserSlots.validSessionId(contextId)
                        ||isRetired(contextId)){
                         closeQuietly(body);return null;
                     }
@@ -377,17 +378,17 @@ final class GeckoBrowserDownloads {
     /** Current directory diagnosis, independent of historical SAVED events.
      * No filenames, paths, URLs or context IDs are exposed to the UI. */
     static String directoryHealth(Context c,String contextId){
-        if(!AccountBrowserSlots.validContextId(contextId))return "账号空间无效";
+        if(!AccountBrowserSlots.validSessionId(contextId))return "账号空间无效";
         File dir=directory(c,contextId);
         if(!dir.exists())return "尚未建立私有下载目录（没有发现已落盘文件）";
-        if(java.nio.file.Files.isSymbolicLink(dir.toPath())||!dir.isDirectory())
+        if(java.nio.file.Files.isSymbolicLink(dir.getParentFile().toPath())||java.nio.file.Files.isSymbolicLink(dir.toPath())||!dir.isDirectory())
             return "私有下载目录验证失败，已禁止列出文件";
         if(dir.listFiles()==null)return "私有下载目录暂时不可读取";
         return "私有下载目录可读取；下方显示当前实际存在的文件";
     }
     static File[] files(Context c,String contextId){
         File dir=directory(c,contextId);
-        if(java.nio.file.Files.isSymbolicLink(dir.toPath())||!dir.isDirectory())
+        if(java.nio.file.Files.isSymbolicLink(dir.getParentFile().toPath())||java.nio.file.Files.isSymbolicLink(dir.toPath())||!dir.isDirectory())
             return new File[0];
         File[] list=dir.listFiles(f->f.isFile()&&
             !java.nio.file.Files.isSymbolicLink(f.toPath())&&
@@ -396,7 +397,7 @@ final class GeckoBrowserDownloads {
     }
     /** No heavyweight filesystem walk under a Gecko callback. */
     static boolean hasLiveTransferForContext(String contextId){
-        if(!AccountBrowserSlots.validContextId(contextId))return true;
+        if(!AccountBrowserSlots.validSessionId(contextId))return true;
         synchronized(LOCK){
             // Even a cancelled worker may still be unwinding and hold
             // an open .partial file. Treat it as LIVE until finally clears.
@@ -415,7 +416,7 @@ final class GeckoBrowserDownloads {
      */
     static long cleanOldPartials(Context c,String contextId,long now)
             throws IOException{
-        if(!AccountBrowserSlots.validContextId(contextId))
+        if(!AccountBrowserSlots.validSessionId(contextId))
             throw new IOException("download_context_invalid");
         final long AGE=24L*60*60*1000;
         long reclaimed=0;
@@ -424,7 +425,7 @@ final class GeckoBrowserDownloads {
                 throw new IOException("download_transfer_in_progress");
             File dir=directory(c,contextId);
             if(!dir.exists())return 0;
-            if(java.nio.file.Files.isSymbolicLink(dir.toPath())||
+            if(java.nio.file.Files.isSymbolicLink(dir.getParentFile().toPath())||java.nio.file.Files.isSymbolicLink(dir.toPath())||
                 !dir.isDirectory())
                 throw new IOException("download_context_dir_unsafe");
             File[] children=dir.listFiles();
@@ -450,10 +451,19 @@ final class GeckoBrowserDownloads {
         return reclaimed;
     }
 
+    static File finishedFile(Context c,String id,String name){
+        if(!AccountBrowserSlots.validSessionId(id)||name==null||
+           !cleanName(name).equals(name)||name.endsWith(".partial"))return null;
+        File dir=directory(c,id);
+        if(java.nio.file.Files.isSymbolicLink(dir.getParentFile().toPath())||
+           java.nio.file.Files.isSymbolicLink(dir.toPath()))return null;
+        File f=new File(dir,name);
+        return java.nio.file.Files.isRegularFile(f.toPath(),
+            java.nio.file.LinkOption.NOFOLLOW_LINKS)?f:null;
+    }
     static boolean delete(Context c,String contextId,String name){
-        String sanitized=cleanName(name);
-        if(!sanitized.equals(name))return false;
-        return new File(directory(c,contextId),sanitized).delete();
+        File owned=finishedFile(c,contextId,name);
+        return owned!=null&&owned.delete();
     }
     /** Delete only the given private Gecko context's download directory.
      * No symlinks, no global downloads folder and no other account context. */
@@ -479,7 +489,7 @@ final class GeckoBrowserDownloads {
             return;
         }
         java.nio.file.Path root=dir.toPath();
-        if(java.nio.file.Files.isSymbolicLink(root) || !dir.isDirectory())
+        if(java.nio.file.Files.isSymbolicLink(root.getParent())||java.nio.file.Files.isSymbolicLink(root) || !dir.isDirectory())
             throw new IOException("download_directory_invalid");
         File[] children=dir.listFiles();
         if(children==null)throw new IOException("download_directory_not_readable");
@@ -507,6 +517,9 @@ final class GeckoBrowserDownloads {
             if(!t.owner.getAsBoolean()||t.cancelled.get()||isRetired(t.contextId))
                 throw new IOException("no_live_owner");
             File dir=directory(app,t.contextId);
+            if(java.nio.file.Files.isSymbolicLink(dir.getParentFile().toPath())||
+               java.nio.file.Files.isSymbolicLink(dir.toPath()))
+                throw new IOException("unsafe_download_directory");
             if(!dir.exists()&&!dir.mkdirs())throw new IOException("cannot_create_download_dir");
             long prior=existingBytes(app,t.contextId);
             if(prior>=MAX_CONTEXT_TOTAL)throw new IOException("download_quota");
