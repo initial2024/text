@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Synthetic probe inputs. No package creation, device, signing key or SDK."""
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import dex_preflight as gate
+
+
+BADGING = "package: name='com.omnigate.core' versionCode='1055' versionName='synthetic'"
+MANIFEST = "    A: http://schemas.android.com/apk/res/android:versionCode(0x0101021b)=1055"
+SIGNATURE = f"""Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Number of signers: 1
+Signer #1 certificate SHA-256 digest: {gate.CERT_SHA}
+"""
+
+
+class Evidence(unittest.TestCase):
+    def test_exact_signed_identity(self):
+        self.assertEqual(gate.identity(BADGING, SIGNATURE, MANIFEST)["version_code"], 1055)
+
+    def test_wrong_or_ambiguous_package_and_code(self):
+        for text in ("", BADGING + "\n" + BADGING, BADGING.replace("core", "sidecar"),
+                     BADGING.replace("1055", "0"), BADGING.replace("1055", "2147483648"),
+                     BADGING.replace("1055", ""), BADGING.replace("synthetic", "")):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                gate.identity(text, SIGNATURE, MANIFEST)
+
+    def test_missing_major_split_or_different_manifest(self):
+        for xml in ("", MANIFEST + "\n A: split=\"feature\"", MANIFEST + "\n:versionCodeMajor",
+                    MANIFEST.replace("1055", "1056")):
+            with self.subTest(xml=xml), self.assertRaises(ValueError):
+                gate.identity(BADGING, SIGNATURE, xml)
+
+    def test_missing_mismatched_or_ambiguous_signer(self):
+        for text in ("", SIGNATURE.replace("true", "false"), SIGNATURE.replace("Verifies", ""),
+                     SIGNATURE.replace(gate.CERT_SHA, "0" * 64), SIGNATURE.replace(": 1", ": 2"),
+                     SIGNATURE + "Signer #2 certificate SHA-256 digest: " + gate.CERT_SHA):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                gate.identity(BADGING, text, MANIFEST)
+
+    def test_signer_failure_never_accepts_stdout(self):
+        failure = subprocess.CalledProcessError(1, "apksigner", output=SIGNATURE)
+        with patch.object(subprocess, "run", side_effect=failure) as run:
+            with self.assertRaisesRegex(ValueError, "apksigner"):
+                gate.verify(Path("host"), Path("aapt2"), Path("apksigner.jar"))
+            self.assertTrue(run.call_args.kwargs["check"])
+            self.assertEqual(run.call_count, 1)
+
+    def test_multiple_dex_numerical_order(self):
+        names = ["classes.dex"] + [f"classes{i}.dex" for i in range(2, 12)]
+        self.assertEqual(gate.dex_names(names[::-1] + ["manifest"]), names)
+
+    def test_reject_ambiguous_zip(self):
+        for names in ([], ["classes2.dex"], ["classes.dex"] * 2,
+                      ["classes.dex", "other", "other"], ["classes.dex", "classes3.dex"],
+                      ["classes.dex", "classes02.dex"], ["classes.dex", "assets/code.DEX"]):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                gate.dex_names(names)
+
+    def test_integrity_precedes_inventory(self):
+        with patch.object(gate, "inventory") as inventory:
+            with self.assertRaises(ValueError):
+                gate.definitions(b"invalid input")
+            inventory.assert_not_called()
+
+    def test_invalid_or_ambiguous_definitions(self):
+        with patch.object(gate, "check_dex"):
+            for names in ([], ["L\ufffd;"], [""]):
+                with patch.object(gate, "inventory", return_value=names), self.assertRaises(ValueError):
+                    gate.definitions(b"")
+            with patch.object(gate, "inventory", side_effect=gate.DexFormatError("duplicate")):
+                with self.assertRaises(gate.DexFormatError):
+                    gate.definitions(b"")
+
+    def test_distinct_names_and_triple_collision(self):
+        summary = gate.summarize({"host/a": {"Lokio/X;", "Lother/X;"},
+                                  "append/1": {"Lokio/X;"}, "append/2": {"Lokio/X;"}})
+        self.assertEqual(summary["unique_classes"], 2)
+        self.assertEqual(summary["duplicate_descriptors"], 1)
+        self.assertEqual(summary["conflicts"][0]["sources"], ("host/a", "append/1", "append/2"))
+
+    def test_classpath_matches_do_not_add_definitions(self):
+        host = {"host/classes.dex": {"Lokio/A;"}}
+        entries = ["META-INF/versions/9/okio/A.class", "module-info.class", "okio/A.class",
+                   "okio/B.class", "META-INF/MANIFEST.MF"]
+        self.assertEqual(gate.jar_overlap(entries, host),
+                         {"classes": 2, "host_matches": {"host/classes.dex": 1}})
+        self.assertEqual(gate.summarize(host)["duplicate_descriptors"], 0)
+
+    def test_host_changed_mid_inspection(self):
+        with patch.object(gate, "digest", side_effect=["before", "after"]), \
+                patch.object(gate, "verify", return_value={}), \
+                patch.object(gate.zipfile, "ZipFile") as archive, \
+                patch.object(gate, "definitions", return_value=set(gate.REQUIRED)):
+            archive.return_value.__enter__.return_value.namelist.return_value = ["classes.dex"]
+            args = gate.argparse.Namespace(aapt2=None, apksigner=None)
+            with self.assertRaisesRegex(gate.Rejected, "changed"):
+                gate.inspect_apk(Path("host"), "host", args)
+
+    def test_dependency_pins_cover_all_inputs(self):
+        self.assertEqual(set(gate.MEMBERS), set(gate.REFERENCE))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(set(gate.inspect_deps(Path(tmp), {})["missing"]), set(gate.MEMBERS))
+
+
+class FileGate(unittest.TestCase):
+    """Exercise CLI logic with in-memory class definitions and verifier responses."""
+
+    def setUp(self):
+        self.names = {"host": [set(gate.REQUIRED)], "candidate": [set(gate.REQUIRED)]}
+        self.codes = {"host": 1055, "candidate": 1056}
+        self.argv = ["--host", "host", "--candidate", "candidate", "--deps", "deps",
+                     "--aapt2", "aapt2", "--apksigner", "apksigner"]
+        self.jars = self.mock(gate, "jar_gate", return_value=(gate.REFERENCE, dict.fromkeys(gate.MEMBERS, ())))
+        self.mock(Path, "is_file", return_value=True)
+        self.mock(gate, "digest", return_value="synthetic")
+        self.mock(gate, "inspect_apk", side_effect=self.inspect)
+
+    def mock(self, obj, name, **kwargs):
+        m = patch.object(obj, name, **kwargs)
+        self.addCleanup(m.stop)
+        return m.start()
+
+    def inspect(self, path, role, args):
+        files = {f"{role}/{i}": names for i, names in enumerate(self.names[role])}
+        return dict(gate.summarize(files), version_code=self.codes[role]), files
+
+    def probe(self, expected=1):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = gate.main(self.argv)
+        result = json.loads(out.getvalue())
+        self.assertEqual(code, expected, result)
+        self.assertIs(result["release_ready"], False)
+        self.assertIn("gradle_resolution", result["unverified"])
+        return result
+
+    def test_complete_files_are_never_release_approval(self):
+        self.assertEqual(self.probe(0)["file_errors"], [])
+
+    def test_absent_candidate(self):
+        del self.argv[2:4]
+        self.assertIn("candidate: not supplied", self.probe()["file_errors"])
+
+    def test_equal_and_older_versions(self):
+        for code in (1055, 1054):
+            self.codes["candidate"] = code
+            self.assertIn("versionCode", self.probe()["file_errors"][0])
+
+    def test_missing_runtime_class(self):
+        self.names["candidate"][0].remove(gate.REQUIRED[0])
+        self.assertIn("candidate: missing required class", self.probe()["file_errors"])
+
+    def test_host_and_candidate_duplicates_are_independent(self):
+        self.names["host"].append({gate.REQUIRED[1]})
+        self.names["candidate"].append({gate.REQUIRED[2]})
+        self.assertEqual(len(self.probe()["file_errors"]), 2)
+
+    def test_wrong_jar_and_missing_jar(self):
+        self.jars.return_value = (dict(gate.REFERENCE, **{"core.jar": "unexpected"}), {})
+        self.assertEqual(self.probe()["local_jars"]["different_from_reference"], ["core.jar"])
+        self.jars.side_effect = FileNotFoundError("private path")
+        self.assertNotIn("private path", str(self.probe()))
+
+    def test_partial_append_is_not_reported_as_clean(self):
+        self.argv += ["--append-dex", "one", "--append-dex", "two"]
+        self.mock(Path, "read_bytes", side_effect=OSError("unreadable"))
+        self.assertNotIn("hypothetical_append", self.probe())
+
+    def test_append_collision_does_not_pollute_candidate(self):
+        self.argv += ["--append-dex", "one"]
+        self.mock(Path, "read_bytes", return_value=b"sample")
+        self.mock(gate, "digest", return_value=gate.hashlib.sha256(b"sample").hexdigest())
+        self.mock(gate, "definitions", return_value={"Lokhttp3/OkHttpClient;"})
+        result = self.probe()
+        self.assertEqual(result["candidate"]["duplicate_descriptors"], 0)
+        self.assertEqual(result["hypothetical_append"]["duplicate_descriptors"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

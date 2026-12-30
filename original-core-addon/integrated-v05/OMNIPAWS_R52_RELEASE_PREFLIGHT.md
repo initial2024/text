@@ -12,9 +12,49 @@
 | 构建依赖 | 兼容库 AGP 8.7.3、compileSdk 35、minSdk 26、Java 17、OkHttp 4.12.0，AndroidX Core 1.13.1 为 compileOnly。仓库工作流声明 Gradle 8.10.2。本次用 JDK 21、Android SDK Platform 35 revision 2、Okio 3.6.0、Kotlin 标准库 1.9.10、测试用 JVM JSON 20240303。读取七个本地 JAR，核对关键类、归档完整性及 SHA-256，并比对 SDK ZIP 和 AndroidX AAR 中的字节。 |
 | DEX 依赖边界 | 冻结原包 AndroidX Core 元数据为 1.18.0，`CoreComponentFactory` 定义在 classes.dex，Kotlin `Intrinsics` 在 classes2.dex，GeckoRuntime 在 classes3.dex。代表性 OkHttpClient 和 Okio Buffer 类在原包 DEX 类定义中未找到。实际合并仍须审计依赖闭包、ABI、重复类、资源和签名。可选 ML Kit 使用单独的依赖闭包。 |
 
-公开签名配置和包名记录来自 [签名策略](../SIGNING_POLICY.md)、[私有兼容线交接](OGTRANSLATE12_OFFLINE_MODEL_AND_APP_LOCALE_HANDOFF.md) 及 [Gradle 配置](library/build.gradle)。兼容层的 SDK 35 编译与冻结 APK 的 manifest compileSdk 36 是两个已核对的输入。当前阶段已验证 SDK Java 编译。Gradle 依赖解析、D8 产物、合并 manifest、签名密钥与候选包验证待独立发布验收。
+公开签名配置和包名记录来自 [签名策略](../SIGNING_POLICY.md)、[私有兼容线交接](OGTRANSLATE12_OFFLINE_MODEL_AND_APP_LOCALE_HANDOFF.md) 及 [Gradle 配置](library/build.gradle)。兼容层的 SDK 35 编译与冻结 APK 的 manifest compileSdk 36 是两个已核对的输入。本次已验证 SDK Java 编译并复核已有的独立 DEX。完整 Gradle 解析、合并 manifest、最终 DEX 和候选包签名待独立发布验收。
 
 源码门禁核对暂存区和工作树中 24 个受保护路径及工作流目录，以及访客类中五处原目录构造。账号空间登记、历史使用标记、账号标签、下载状态、上传暂存、私有下载、访客标记和密码库仍分别使用原有名称及路径。门禁报告源码差异和本地 JAR 校验结果。
+
+## 既有文件的只读预检
+
+基于 R5.2 `de0060b`。在仓库根目录运行。使用已经取得授权的本地测试归档、可信 Android Build Tools 35.0.0 和 [R5 说明](OMNIPAWS_R5_ACCOUNT_ISOLATION.md#复测) 所列的七个本地 JAR。不要从在用手机收集文件。工具只调用 `apksigner verify` 和 `aapt2 dump`，不调用 Gradle、D8、ADB 或签名操作。
+
+```bash
+tests=original-core-addon/integrated-v05/tools/account-isolation-tests
+python3 -B "$tests/test_dex_preflight.py"
+# HOST 为保存的兼容版，FRAGMENT 为已有的独立 DEX，BT 为 Build Tools 目录
+python3 -B "$tests/dex_preflight.py" --host "$HOST" --append-dex "$FRAGMENT" \
+  --deps "$DEPS" --aapt2 "$BT/aapt2" --apksigner "$BT/lib/apksigner.jar" > append.json
+```
+
+没有候选包时预期退出 1。将来若有单一、已签名的完整候选包，单独运行以下命令。
+
+```bash
+python3 -B "$tests/dex_preflight.py" --host "$HOST" --candidate "$CANDIDATE" \
+  --deps "$DEPS" --aapt2 "$BT/aapt2" --apksigner "$BT/lib/apksigner.jar" > candidate.json
+```
+
+退出 0 只说明所给文件通过有限静态检查。退出 1 时查阅 `file_errors`。参数错误、异常退出或缺失报告都应停止。所有报告均为 `release_ready=false`，`unverified` 列出需要独立验收的项目。测试采用合成类名和工具输出，已接入 `run.sh`。
+
+- 分别验证宿主与候选的完整签名、固定的单一证书、兼容线包名、版本名、普通正整数 versionCode 及 manifest 一致性。候选的 versionCode 必须大于所给宿主。分包、versionCodeMajor、非标准 DEX 路径与不支持的输入须另行审核。
+- 核对 ZIP 条目、连续的顶层 DEX 序号、DEX 校验值、字符串排序、类定义及六个关键类的归属。每个完整包独立统计。可重复传入 `--append-dex`，按次序编号。仅在 `hypothetical_append` 里合计宿主和这些片段。每个重名的完整类描述符计一次，按来源组合与命名空间分组。
+- 对照 R5.2 的七个本地 JAR 哈希，并核对归档和代表性类。输入版本不同应重新审查。`classpath_name_overlap_only` 只记录类路径上同名的类。实际 DEX 冲突取决于最终打包内容。类名匹配无法证明 ABI、方法实现或资源兼容。
+
+### 保存样本的结果
+
+| 输入 | 离线结论 |
+| --- | --- |
+| 既有兼容版 | `com.omnigate.core`，1055，`1.3.25-PAWS013-TEST`。v2、v3 验签通过，证书符合上面的固定策略。7 个 DEX，19,580 个类，内部重名 0。AndroidX Core 元数据 1.18.0。 |
+| 独立 DEX | 上轮独立 D8 输出含 1,335 个类。若直接追加，1,132 个类与宿主 `classes4.dex` 重名，其中兼容层 706、OkHttp 319、Okio 107。禁止据此直接追加或整段替换。 |
+| 编译输入 | Core 1.13.1 为非传递 `compileOnly`。它有 851/873 个类名已存在于宿主，Kotlin 1.9.10 为 958/966，OkHttp 4.12.0 为 317/317，Okio JVM 3.6.0 为 107/107。这里统计 JAR 条目，独立 DEX 按实际定义计数。 |
+| 候选与安装状态 | 未提供候选包。以 1055 同时作两侧输入，因版本未增加被拒绝。冻结原包作宿主时未通过 apksigner。1062 仅有历史审计记录。以上均不能确定设备安装版本或下一版本号。 |
+
+### 发布前仍需完成
+
+1. 本次未找到 Gradle 可执行文件、Wrapper 或模块缓存。待具备完整可信缓存时，在兼容库目录用 Gradle 8.10.2、AGP 8.7.3 离线检查 `:library:dependencies` 的 `releaseCompileClasspath` 和 `releaseRuntimeClasspath`，以及可选 `:offline-translation:dependencies` 的 `releaseRuntimeClasspath`。用 `dependencyInsight` 追踪版本选择与来源，逐项核对实际制品及传递依赖。报告含 `FAILED` 或未解析项都须停止。禁止通过再次捆绑宿主已有的库处理缺项。
+2. 有完整候选包后，核验最终合并的 manifest、所有 DEX、完整依赖与类成员引用、资源、原生 ABI、对齐和签名。静态检查只抽查关键类，无法证明构建所用源码、完整链接关系或升级兼容性。
+3. 在授权的独立合成设备上重新确认**实际安装**的包名、版本和证书，再按下文执行覆盖升级与数据保留验收。任何不一致都应保留现场，禁止卸载、降级、清理或换签。
 
 ## 修复与已执行的验收
 

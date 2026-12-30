@@ -2,6 +2,7 @@
 """R5.2 source-only release preflight. Reads the checkout and local dependencies."""
 import argparse
 import hashlib
+import io
 from pathlib import Path
 import re
 import subprocess
@@ -62,19 +63,23 @@ def source_gate(root):
     print(f"PROTECTED_SOURCE PASS paths={len(PROTECTED)} guest_path_declarations={len(after)}")
 
 
-def jar_gate(deps):
+def jar_gate(deps, emit=print):
+    hashes = {}
+    entries = {}
     files = {}
     for name, expected in MEMBERS.items():
         path = deps / name
-        with zipfile.ZipFile(path) as jar:
-            if len(jar.namelist()) != len(set(jar.namelist())) or jar.testzip() is not None:
+        data = path.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as jar:
+            entries[name] = jar.namelist()
+            if len(entries[name]) != len(set(entries[name])) or jar.testzip() is not None:
                 raise ValueError(f"invalid archive members: {name}")
             for entry in expected:
                 if not jar.read(entry).startswith(b"\xca\xfe\xba\xbe"):
                     raise ValueError(f"invalid class entry in {name}: {entry}")
-        data = path.read_bytes()
         files[name] = data
-        print(f"DEPENDENCY_SHA256 {name} {hashlib.sha256(data).hexdigest()}")
+        hashes[name] = hashlib.sha256(data).hexdigest()
+        emit(f"DEPENDENCY_SHA256 {name} {hashes[name]}")
     # Cross-check origin of the flattened files when the local input archives
     # are supplied. The strict SDK compile accepts the documented JARs alone.
     platform = deps / "platform.zip"
@@ -86,18 +91,19 @@ def jar_gate(deps):
             for name in ("android.jar", "core-for-system-modules.jar"):
                 if archive.read("android-35/" + name) != files[name]:
                     raise ValueError(f"{name} differs from platform.zip")
-        print("ANDROID_PLATFORM_ARCHIVE_MATCH API=35")
+        emit("ANDROID_PLATFORM_ARCHIVE_MATCH API=35")
     else:
-        print("ANDROID_PLATFORM_ARCHIVE NOT_SUPPLIED")
+        emit("ANDROID_PLATFORM_ARCHIVE NOT_SUPPLIED")
     core = deps / "core.aar"
     if core.exists():
         with zipfile.ZipFile(core) as aar:
             if aar.read("classes.jar") != files["core.jar"]:
                 raise ValueError("core.jar differs from core.aar")
-        print("ANDROIDX_CORE_ARCHIVE_MATCH")
+        emit("ANDROIDX_CORE_ARCHIVE_MATCH")
     else:
-        print("ANDROIDX_CORE_ARCHIVE NOT_SUPPLIED")
-    print(f"LOCAL_JARS PASS files={len(MEMBERS)}")
+        emit("ANDROIDX_CORE_ARCHIVE NOT_SUPPLIED")
+    emit(f"LOCAL_JARS PASS files={len(MEMBERS)}")
+    return hashes, entries
 
 
 def main():
