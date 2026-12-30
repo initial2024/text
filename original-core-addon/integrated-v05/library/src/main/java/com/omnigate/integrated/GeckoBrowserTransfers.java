@@ -188,7 +188,7 @@ final class GeckoBrowserTransfers {
     static boolean copying(String token,String id){
         synchronized(LOCK){
             return pending!=null&&pending.token.equals(token)&&pending.contextId.equals(id)&&
-                !pending.settled.get();
+                !pending.settled.get()&&!blockedSessions.contains(pending.session);
         }
     }
     static String pendingContextId(String token){

@@ -10,6 +10,7 @@ import java.util.function.BooleanSupplier;
 final class AccountInput extends EditText {
     private final BooleanSupplier owner;
     private boolean discarded;
+    private long inputGeneration;
 
     static void excludeFromCapture(View view){
         if(android.os.Build.VERSION.SDK_INT>=30)
@@ -37,10 +38,36 @@ final class AccountInput extends EditText {
     }
 
     @Override public android.view.inputmethod.InputConnection onCreateInputConnection(EditorInfo info){
+        final long generation=++inputGeneration;
         if(!current())return null;
         android.view.inputmethod.InputConnection connection=super.onCreateInputConnection(info);
         info.imeOptions|=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
-        return connection;
+        if(connection==null)return null;
+        // Wrap only this app-owned editor. A framework InputConnection may
+        // survive a keyboard restart or be invoked after this view is retired.
+        Class<?> type=android.view.inputmethod.InputConnection.class;
+        return (android.view.inputmethod.InputConnection)java.lang.reflect.Proxy.newProxyInstance(
+            type.getClassLoader(),new Class<?>[]{type},(proxy,method,args)->{
+                String name=method.getName();
+                if("hashCode".equals(name))return System.identityHashCode(proxy);
+                if("equals".equals(name))return proxy==args[0];
+                if("toString".equals(name))return "OmniPawsEditor";
+                boolean lifecycle="getHandler".equals(name)||"closeConnection".equals(name);
+                if(!lifecycle&&(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()||
+                        generation!=inputGeneration||!isAttachedToWindow()||!current())){
+                    if(method.getReturnType()==boolean.class)return false;
+                    if(method.getReturnType()==int.class)return 0;
+                    return null;
+                }
+                if("closeConnection".equals(name)&&generation==inputGeneration)inputGeneration++;
+                try{return method.invoke(connection,args);}
+                catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
+            });
+    }
+
+    @Override protected void onDetachedFromWindow(){
+        inputGeneration++;
+        super.onDetachedFromWindow();
     }
 
     AccountInput(Context context,BooleanSupplier owner){

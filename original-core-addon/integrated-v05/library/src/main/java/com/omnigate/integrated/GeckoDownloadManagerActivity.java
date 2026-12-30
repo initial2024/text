@@ -47,6 +47,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
         super.onDestroy();
     }
     private String exportFilename;
+    private boolean exporting;
     private LinearLayout list;
     private final Handler refreshHandler=new Handler(Looper.getMainLooper());
     private boolean managerVisible;
@@ -231,7 +232,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
             AccountBrowserStore.owns(this,provider,slot,contextId));
     }
     private void exportFile(String name){
-        if(exportFilename!=null||!available()||!GeckoBrowserDownloads.cleanName(name).equals(name))return;
+        if(exporting||exportFilename!=null||!available()||!GeckoBrowserDownloads.cleanName(name).equals(name))return;
         if(GeckoBrowserDownloads.finishedFile(this,contextId,name)==null)return;
         exportFilename=name;
         try{
@@ -253,29 +254,38 @@ public final class GeckoDownloadManagerActivity extends Activity {
         Uri dest=data.getData();
         if(!"content".equals(dest.getScheme()))return;
         File source=GeckoBrowserDownloads.finishedFile(this,contextId,name);
-        if(source==null)return;
+        if(source==null||exporting)return;
+        exporting=true;
         new Thread(()->{
             boolean success=false;
-            if(!workerOwned()||!source.equals(GeckoBrowserDownloads.finishedFile(this,contextId,name)))return;
-            try(java.io.InputStream in=java.nio.file.Files.newInputStream(source.toPath(),
-                    java.nio.file.LinkOption.NOFOLLOW_LINKS);
-                OutputStream out=getContentResolver().openOutputStream(dest,"w")){
-                if(out==null)throw new java.io.IOException("missing_destination_stream");
-                byte[] buf=new byte[16384];int n;
-                long sinceCheck=0;
-                while((n=in.read(buf))!=-1){
-                    if(sinceCheck==0&&!workerOwned())throw new java.io.IOException("owner_changed");
-                    out.write(buf,0,n);
-                    sinceCheck+=n;
-                    if(sinceCheck>=1024*1024)sinceCheck=0;
+            try{
+                if(!workerOwned()||!source.equals(GeckoBrowserDownloads.finishedFile(this,contextId,name)))
+                    throw new java.io.IOException("export_source_changed");
+                try(java.io.InputStream in=java.nio.file.Files.newInputStream(source.toPath(),
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS)){
+                    if(!workerOwned())throw new java.io.IOException("owner_changed");
+                    try(OutputStream out=getContentResolver().openOutputStream(dest,"w")){
+                        if(out==null)throw new java.io.IOException("missing_destination_stream");
+                        byte[] buf=new byte[16384];int n;
+                        while((n=in.read(buf))!=-1){
+                            // Both read and write may block across a revocation.
+                            if(!workerOwned())throw new java.io.IOException("owner_changed");
+                            out.write(buf,0,n);
+                        }
+                        if(!workerOwned())throw new java.io.IOException("owner_changed");
+                        out.flush();
+                    }
                 }
-                if(!workerOwned())throw new java.io.IOException("owner_changed");
-                out.flush();success=workerOwned();
+                // SAF providers can fail at close, even after a successful flush.
+                success=workerOwned();
             }catch(Exception ignored){}
             final boolean ok=success;
-            runOnUiThread(()->Toast.makeText(this,
-                ok?"已另存到你选择的手机位置":(guest?"访客文件未成功另存":"另存失败；私有文件仍保留"),
-                Toast.LENGTH_LONG).show());
+            runOnUiThread(()->{
+                exporting=false;
+                if(isFinishing()||isDestroyed()||!available())return;
+                Toast.makeText(this,ok?"已另存到你选择的手机位置":"另存未确认，请检查目标位置",
+                    Toast.LENGTH_LONG).show();
+            });
         },"omnigate-export-document").start();
     }
 }

@@ -15,6 +15,10 @@ public class Context {
  public boolean stopService(Intent i){return true;}
  public void startActivity(Intent i){throw new AssertionError();}
  public Context getContentResolver(){return this;}
- public OutputStream openOutputStream(android.net.Uri u,String mode){throw new AssertionError();}
+ public java.util.function.Supplier<OutputStream> output;
+ public OutputStream openOutputStream(android.net.Uri u,String mode){
+  if(output==null)throw new AssertionError();
+  return output.get();
+ }
  public InputStream openInputStream(android.net.Uri u){throw new AssertionError();}
 }

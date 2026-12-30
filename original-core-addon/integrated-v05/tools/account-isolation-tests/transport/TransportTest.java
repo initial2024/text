@@ -15,13 +15,18 @@ public final class TransportTest {
     private static int checks;
     private static final AtomicInteger posts=new AtomicInteger();
     private static final AtomicBoolean leaked=new AtomicBoolean();
+    private static final AtomicBoolean disconnectAfterWrite=new AtomicBoolean();
     private static void check(boolean ok,String note){if(!ok)throw new AssertionError(note);checks++;}
     private static class Http extends HttpURLConnection {
         Http(URL u){super(u);}
         public void disconnect(){}
         public void connect(){}
         public boolean usingProxy(){return false;}
-        public int getResponseCode(){return 200;}
+        public int getResponseCode()throws IOException{
+            if("POST".equals(getRequestMethod())&&disconnectAfterWrite.compareAndSet(true,false))
+                throw new IOException("synthetic lost response");
+            return 200;
+        }
         public Map<String,List<String>> getHeaderFields(){
             return Map.of("Set-Cookie",List.of("synthetic"),"X-OmniGate-Instance-Key",List.of("synthetic"),
                 "Content-Type",List.of("application/json"));
@@ -132,8 +137,17 @@ public final class TransportTest {
             check(relay.isConnected()&&a.frames.isEmpty(),"old failure ignored");
             b.listener.onMessage(b,msg);
             check(frame(b).optInt("status")==409&&posts.get()==1,"no replay on new socket");
+            String uncertain=new JSONObject(msg).put("id","uncertain-delivery").toString();
+            disconnectAfterWrite.set(true);
+            b.listener.onMessage(b,uncertain);
+            var failure=frame(b);
+            check("resError".equals(failure.optString("type"))&&failure.optInt("status")==502&&posts.get()==2,
+                "lost response after the second distinct POST");
             b.listener.onFailure(b,new IOException(),null);
             var last=next();
+            last.listener.onMessage(last,uncertain);
+            check(frame(last).optInt("status")==409&&posts.get()==2&&!leaked.get(),
+                "uncertain delivery cannot be repeated after reconnect");
             last.listener.onFailure(last,new IOException(),null);
             check(!relay.isRunning()&&!relay.isConnected()&&OkHttpClient.opened.isEmpty(),"rapid opens do not renew budget");
         }finally{relay.stop();}
@@ -152,6 +166,6 @@ public final class TransportTest {
                     "terminal close and TLS failures never auto-reconnect");
             }finally{terminal.stop();}
         }
-        System.out.println("R5 TRANSPORT JVM PASS checks="+checks+" POST_WRITES="+posts.get()+" NETWORK=FAKE");
+        System.out.println("R5/R5.1 TRANSPORT JVM PASS checks="+checks+" POST_WRITES="+posts.get()+" DISTINCT_POSTS=2 NETWORK=FAKE");
     }
 }

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OmniPaws · 本机存储核对</title>
+<link rel="stylesheet" href="screen.css">
+<script defer src="probe.js"></script>
+<main>
+  <header>OMNIPAWS　/　R5.1　·　本机测试</header>
+  <h1>账号空间存储核对</h1>
+  <p>仅限无登录的临时测试资料。三个空间必须使用同一个测试网址。选择下方标记只改变预期值，切换空间请使用浏览器本身。</p>
+  <label>当前测试空间
+    <select id="role"><option value="">请选择</option><option>A</option><option>B</option><option value="G">访客 G</option></select>
+  </label>
+  <section>
+    <button id="blank">检查空白</button>
+    <button id="seed">首次写入</button>
+    <button id="check">核对原值</button>
+  </section>
+  <output id="summary" aria-live="polite">先检查空白，再首次写入。返回原空间时只核对原值。</output>
+  <table><thead><tr><th>检查项</th><th>结果</th></tr></thead><tbody id="results"></tbody></table>
+  <p>发现外来标记时停止写入。缺失、超时或接口不可用均不能证明隔离。此页不会清除数据或上传结果。</p>
+  <details><summary>本轮记录</summary><pre id="report"></pre></details>
+</main>
+</html>

@@ -68,9 +68,11 @@ public class GeckoResult<T> {
     public T value;
     public boolean done,error,defer;
     public static Runnable release;
+    public Runnable after;
     public void complete(T result){
         if(done) throw new AssertionError("completed twice");
         done=true; value=result;
+        if(after!=null)after.run();
     }
     public GeckoResult<Void> accept(Consumer<T> ok,Consumer<Throwable> fail){
         if(defer) release=()->ok.accept(value);
@@ -328,6 +330,26 @@ public final class Test {
         verify(saved.value==3&&muted.value==3&&cross.value==3,"reset current regular records");
         verify(foreign.value==1&&privateGrant.value==2,"foreign and private grants unchanged");
         verify(storage.writes==prior+3,"only matching grants mutated");
+        open(A,u,false);
+        GeckoResult<Integer> one=request(p(A,u,4)),two=request(p(A,u,4));
+        one.after=()->GeckoPlaybackPermissions.pageChanged(session,u+"/next");
+        latest.positive.onClick(latest,0);
+        verify(one.value==1&&two.value==3,"same-origin navigation during duplicate completion");
+        one=request(p(A,u,4));two=request(p(A,u,4));
+        one.after=()->session.setPermissionDelegate(null);
+        latest.positive.onClick(latest,0);
+        verify(one.value==1&&two.value==3,"delegate replaced during duplicate completion");
+        open(A,u,false);
+        one=request(p(A,u,4));two=request(p(A,u,4));
+        one.after=()->{
+            saved.value=1;
+            muted.value=2;
+            revoke();
+        };
+        latest.positive.onClick(latest,0);
+        verify(one.value==1&&two.value==3&&saved.value==3&&muted.value==2,
+            "completed revocation prevents the rest of a duplicate batch from granting");
+        verify(foreign.value==1&&privateGrant.value==2,"reentrant revoke leaves neighboring grants intact");
         System.out.println("GECKO_PERMISSION_ROUNDTRIP_FAKE_API_PASS="+checks);
     }
 }'''

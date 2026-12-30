@@ -118,6 +118,8 @@ final class GeckoPlaybackPermissions {
         private Object firstPermission;
         private String pageOrigin;
         private boolean closed;
+        private long pageRevision;
+        private final long[] revocations=new long[Kind.values().length];
 
         Prompt(Activity activity, Object session, String profile, boolean guest, BooleanSupplier owns)
                 throws Exception {
@@ -221,10 +223,19 @@ final class GeckoPlaybackPermissions {
 
         private void complete(Object token, int decision) {
             if (ticket != token) return;
-            int reply = live() ? decision : engine.ask;
-            List<Request> waiting = requests.resolve(visible);
+            Scope scope=visible;
+            long page=pageRevision;
+            int kind=scope.kind.ordinal();
+            long revision=revocations[kind];
+            List<Request> waiting = requests.resolve(scope);
             dismiss();
-            for (Request r : waiting) finish(r.value, reply);
+            // Completing a GeckoResult can synchronously navigate, revoke or
+            // replace this delegate before the next duplicate receives a reply.
+            for (Request r : waiting) {
+                boolean valid=live()&&page==pageRevision&&revision==revocations[kind]&&
+                    scope.origin.equals(pageOrigin)&&!revoking.containsKey(scope);
+                finish(r.value, valid ? decision : engine.ask);
+            }
             UI.post(this::advance);
         }
 
@@ -236,6 +247,7 @@ final class GeckoPlaybackPermissions {
         }
 
         private void revokePending(Scope scope) {
+            if(profile.equals(scope.profile)&&scope.origin.equals(pageOrigin))revocations[scope.kind.ordinal()]++;
             boolean wasVisible=scope.equals(visible);
             if(wasVisible)dismiss();
             for(Request r:requests.resolve(scope))finish(r.value,engine.ask);
@@ -243,6 +255,7 @@ final class GeckoPlaybackPermissions {
         }
 
         private void cancel() {
+            pageRevision++;
             dismiss();
             for (Request r : requests.cancelAll()) finish(r.value, engine.ask);
         }
