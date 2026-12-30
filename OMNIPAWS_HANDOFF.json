@@ -1,0 +1,22 @@
+{
+  "schema": "omnipaws-handoff/v1",
+  "generation": 1,
+  "state": "READY_FOR_B",
+  "writer": null,
+  "next_writer": "B",
+  "source_branch": "work/omnipaws-account-isolation-r2",
+  "last_verified_source_sha": "8f402d1ff543356b09028b686d83f25d58dd88f5",
+  "last_verified_stage": "Source and performance preflight complete",
+  "candidate_status": "NOT_GENERATED",
+  "pending": "Local candidate build and static verification; review existing application-only network settings using ordinary authorized tests.",
+  "last_writer": "A",
+  "reason": "INTERRUPTED",
+  "updated_at_utc": "2026-12-30T14:40:00Z",
+  "cutoff_utc": "2026-12-31T00:00:00Z",
+  "rules": [
+    "Coordination only; never merge this branch into source or main.",
+    "Before work, verify latest source SHA, last outcome, and ownership. Claim using a non-force update with the exact current coordination commit. If the update fails, stop and re-read.",
+    "Only the confirmed active writer can release ownership by writing READY_FOR_A or READY_FOR_B with actual checkpoint and verified SHA. If interrupted without a release, user confirmation or verified stopped state is required. An old RUNNING record does not expire automatically.",
+    "DONE only when the authorized scope is actually verified; blockers and interruptions are not DONE. At cutoff stop. No secrets, accounts, local paths, artifacts, or private data. No workflow runs or force-push."
+  ]
+}
