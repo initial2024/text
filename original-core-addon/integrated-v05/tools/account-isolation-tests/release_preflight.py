@@ -2,7 +2,8 @@
 """R5.2 source-only release preflight. Reads the checkout and local dependencies."""
 import argparse
 import hashlib
-import io
+from contextlib import ExitStack
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -63,45 +64,56 @@ def source_gate(root):
     print(f"PROTECTED_SOURCE PASS paths={len(PROTECTED)} guest_path_declarations={len(after)}")
 
 
-def jar_gate(deps, emit=print):
-    hashes = {}
-    entries = {}
-    files = {}
-    for name, expected in MEMBERS.items():
-        path = deps / name
-        data = path.read_bytes()
-        with zipfile.ZipFile(io.BytesIO(data)) as jar:
-            entries[name] = jar.namelist()
-            if len(entries[name]) != len(set(entries[name])) or jar.testzip() is not None:
-                raise ValueError(f"invalid archive members: {name}")
+def verify_local_jar(path, expected, reference):
+    # Hash and check the same open file. Compare the SDK/AAR entry as a stream
+    # so that even the largest platform stub never needs a second full copy.
+    digest = hashlib.sha256()
+    with path.open("rb") as raw:
+        before = os.fstat(raw.fileno())
+        with zipfile.ZipFile(raw) as jar:
+            names = jar.namelist()
+            if len(names) != len(set(names)) or jar.testzip() is not None:
+                raise ValueError(f"invalid archive members: {path.name}")
             for entry in expected:
-                if not jar.read(entry).startswith(b"\xca\xfe\xba\xbe"):
-                    raise ValueError(f"invalid class entry in {name}: {entry}")
-        files[name] = data
-        hashes[name] = hashlib.sha256(data).hexdigest()
-        emit(f"DEPENDENCY_SHA256 {name} {hashes[name]}")
-    # Cross-check origin of the flattened files when the local input archives
-    # are supplied. The strict SDK compile accepts the documented JARs alone.
-    platform = deps / "platform.zip"
-    if platform.exists():
-        with zipfile.ZipFile(platform) as archive:
-            properties = archive.read("android-35/source.properties").decode()
+                with jar.open(entry) as member:
+                    if member.read(4) != b"\xca\xfe\xba\xbe":
+                        raise ValueError(f"invalid class entry in {path.name}: {entry}")
+        raw.seek(0)
+        for block in iter(lambda: raw.read(65536), b""):
+            if reference is not None and reference.read(len(block)) != block:
+                raise ValueError(f"{path.name} differs from source archive")
+            digest.update(block)
+        if reference is not None and reference.read(1):
+            raise ValueError(f"{path.name} shorter than source archive")
+        after = path.stat()
+        if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+            raise ValueError(f"{path.name} changed during verification")
+    return digest.hexdigest(), names
+
+
+def jar_gate(deps, emit=print):
+    hashes, entries = {}, {}
+    with ExitStack() as stack:
+        references = {}
+        platform = deps / "platform.zip"
+        if platform.exists():
+            sdk = stack.enter_context(zipfile.ZipFile(platform))
+            properties = sdk.read("android-35/source.properties").decode()
             if "AndroidVersion.ApiLevel=35" not in properties.splitlines():
                 raise ValueError("unexpected SDK platform")
             for name in ("android.jar", "core-for-system-modules.jar"):
-                if archive.read("android-35/" + name) != files[name]:
-                    raise ValueError(f"{name} differs from platform.zip")
-        emit("ANDROID_PLATFORM_ARCHIVE_MATCH API=35")
-    else:
-        emit("ANDROID_PLATFORM_ARCHIVE NOT_SUPPLIED")
-    core = deps / "core.aar"
-    if core.exists():
-        with zipfile.ZipFile(core) as aar:
-            if aar.read("classes.jar") != files["core.jar"]:
-                raise ValueError("core.jar differs from core.aar")
-        emit("ANDROIDX_CORE_ARCHIVE_MATCH")
-    else:
-        emit("ANDROIDX_CORE_ARCHIVE NOT_SUPPLIED")
+                references[name] = stack.enter_context(sdk.open("android-35/" + name))
+        core = deps / "core.aar"
+        if core.exists():
+            aar = stack.enter_context(zipfile.ZipFile(core))
+            references["core.jar"] = stack.enter_context(aar.open("classes.jar"))
+        for name, expected in MEMBERS.items():
+            hashes[name], entries[name] = verify_local_jar(deps / name, expected, references.get(name))
+            emit(f"DEPENDENCY_SHA256 {name} {hashes[name]}")
+    emit("ANDROID_PLATFORM_ARCHIVE_MATCH API=35" if "android.jar" in references
+         else "ANDROID_PLATFORM_ARCHIVE NOT_SUPPLIED")
+    emit("ANDROIDX_CORE_ARCHIVE_MATCH" if "core.jar" in references else "ANDROIDX_CORE_ARCHIVE NOT_SUPPLIED")
     emit(f"LOCAL_JARS PASS files={len(MEMBERS)}")
     return hashes, entries
 

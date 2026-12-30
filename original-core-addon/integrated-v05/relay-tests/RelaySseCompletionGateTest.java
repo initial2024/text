@@ -18,7 +18,7 @@ public final class RelaySseCompletionGateTest {
         for(int i=0;i<bytes.length;i++)g.observe(new byte[]{bytes[i]},1);
         return g;
     }
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         String c="data: {\"choices\":[{\"delta\":{\"content\":\"你好🙂\"}}]}\r\n\r\n";
         String f="data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}]}\r\n\r\n";
         String done="data: [DONE]\r\n\r\n";
@@ -43,6 +43,22 @@ public final class RelaySseCompletionGateTest {
         StringBuilder longline=new StringBuilder("data: ");
         for(int i=0;i<9000;i++)longline.append('x');
         ok(!feed(longline+"\n\n").complete());
+        // Guard both the retained prefix and the independent logical line limit.
+        for (int length : new int[]{11,12,13,14,8191,8192,8193}) {
+            String body="data:"+"x".repeat(length-5);
+            ok(eachByte(body+"\n\n"+done).complete()==(length<=8192));
+            ok(feed(c,done,":"+"x".repeat(length-1)+"\n\n").complete()==(length<=8192));
+        }
+        ok(!feed(c,"data: [DONE]x\n\n").complete());
+        ok(!feed(c,"data: [DONE]\r\r\n\n").complete());
+        ok(eachByte(c+"data:[DONE]\r\n\r\n").complete());
+        ok(!feed(c,"data: [DONE]"+"x".repeat(8190)+"\n\n").complete());
+        ok(!feed(c,done,"data: [DONE]extra\n\n").complete());
+        var line=RelaySseCompletionGate.class.getDeclaredField("line");
+        line.setAccessible(true);
+        int retained=((byte[])line.get(feed(c,done))).length;
+        System.out.println("SSE_LINE_CAPACITY_BYTES="+retained);
+        ok(retained<=13);
         boolean invalid=false;
         try{new RelaySseCompletionGate().observe(new byte[2],3);}
         catch(IllegalArgumentException expected){invalid=true;}

@@ -488,14 +488,13 @@ public final class CloudflareRelayClient {
                             delivery.recordChunk(false);
                             continue;
                         }
-                        byte[] chunk = new byte[n];
-                        System.arraycopy(buffer, 0, chunk, 0, n);
+                        // Android encodes this slice synchronously. The frame retains
+                        // only the string, never the buffer reused on the next read.
                         JSONObject frame = new JSONObject()
                                 .put("type", "resChunk")
                                 .put("id", id)
                                 .put("data", Base64.encodeToString(
-                                        chunk,
-                                        Base64.NO_WRAP));
+                                        buffer, 0, n, Base64.NO_WRAP));
                         delivery.recordChunk(send(frame, generation, owner));
                     }
                 }

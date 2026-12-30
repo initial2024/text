@@ -25,6 +25,18 @@ def expected = [
 ]
 def sha256 = { byte[] data -> MessageDigest.getInstance('SHA-256').digest(data).encodeHex().toString() }
 
+def fileSha256 = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        byte[] buffer = new byte[64 * 1024]
+        int count
+        while ((count = stream.read(buffer)) != -1) {
+            digest.update(buffer, 0, count)
+        }
+    }
+    digest.digest().encodeHex().toString()
+}
+
 gradle.projectsEvaluated {
     expected.each { path, pins ->
         def module = gradle.rootProject.project(path)
@@ -43,7 +55,7 @@ gradle.projectsEvaluated {
                     resolved.rethrowFailure()
                     def rows = resolved.resolvedArtifacts.collect { art ->
                         def file = art.file
-                        [art.moduleVersion.id, file.name, file.length(), sha256(file.bytes)].join(' ')
+                        [art.moduleVersion.id, file.name, file.length(), fileSha256(file)].join(' ')
                     }.sort()
                     rows.each { println("ARTIFACT " + label + " " + it) }
                     def digest = sha256((rows.join('\n') + '\n').getBytes('UTF-8'))

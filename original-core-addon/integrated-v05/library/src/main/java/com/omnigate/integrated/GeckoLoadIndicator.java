@@ -19,6 +19,7 @@ final class GeckoLoadIndicator {
     private Object owner;
     private boolean active;
     private long revision;
+    private Runnable requestTimeout;
     GeckoLoadIndicator(Context context,FrameLayout parent){
         panel=new LinearLayout(context);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -59,13 +60,23 @@ final class GeckoLoadIndicator {
         // Same-document navigation / rejected requests may have no page-stop.
         // This timeout only clears the request-only animation, not an actual
         // Gecko page-start, even if a later request uses the same session.
-        bar.postDelayed(()->{
-            if(owner==session&&active&&revision==requestRevision&&bar.isIndeterminate())
+        // Keep the owner and revision guards for callbacks already dequeued.
+        requestTimeout=()->{
+            if(owner==session&&active&&revision==requestRevision&&bar.isIndeterminate()){
+                requestTimeout=null;
                 stop(session);
-        },15000);
+            }
+        };
+        if(!bar.postDelayed(requestTimeout,15000))requestTimeout=null;
+    }
+    private void cancelRequestTimeout(){
+        if(requestTimeout==null)return;
+        bar.removeCallbacks(requestTimeout);
+        requestTimeout=null;
     }
     void start(Object session){
         if(session==null)return;
+        cancelRequestTimeout();
         owner=session;
         revision++;
         active=true;
@@ -79,6 +90,7 @@ final class GeckoLoadIndicator {
     }
     void progress(Object session,int percent){
         if(session==null||owner!=session||!active||percent<0||percent>100)return;
+        cancelRequestTimeout();
         bar.setIndeterminate(false);
         bar.setProgress(percent);
         label.setText("网页加载 "+percent+"%");
@@ -88,6 +100,7 @@ final class GeckoLoadIndicator {
         if(owner==session)clear();
     }
     void clear(){
+        cancelRequestTimeout();
         revision++;
         owner=null;active=false;
         bar.setIndeterminate(false);

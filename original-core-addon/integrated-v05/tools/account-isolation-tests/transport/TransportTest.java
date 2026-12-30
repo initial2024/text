@@ -13,6 +13,8 @@ import org.json.JSONObject;
 /** Exercise real proxy parser, pairing, relay callbacks and forwarding in an isolated JVM. */
 public final class TransportTest {
     private static int checks;
+    private static final byte[] RESPONSE=new byte[16*12288+7];
+    static {new Random(57).nextBytes(RESPONSE);}
     private static final AtomicInteger posts=new AtomicInteger();
     private static final AtomicBoolean leaked=new AtomicBoolean();
     private static final AtomicBoolean disconnectAfterWrite=new AtomicBoolean();
@@ -32,6 +34,7 @@ public final class TransportTest {
                 "Content-Type",List.of("application/json"));
         }
         public InputStream getInputStream(){
+            if("POST".equals(getRequestMethod()))return new ByteArrayInputStream(RESPONSE);
             return new ByteArrayInputStream("{\"ok\":true,\"deviceConnected\":true}".getBytes(StandardCharsets.UTF_8));
         }
         public OutputStream getOutputStream(){
@@ -126,7 +129,17 @@ public final class TransportTest {
             a.listener.onMessage(a,msg);
             var start=frame(a);
             check("resStart".equals(start.optString("type"))&&!start.toString().contains("synthetic"),"private headers");
-            check("resChunk".equals(frame(a).optString("type"))&&"resEnd".equals(frame(a).optString("type")),"complete");
+            ByteArrayOutputStream reply=new ByteArrayOutputStream();
+            int chunks=0;
+            for(JSONObject part=frame(a);!"resEnd".equals(part.optString("type"));part=frame(a)){
+                if(!"resChunk".equals(part.optString("type"))||++chunks>RESPONSE.length)
+                    throw new AssertionError("invalid response chunk");
+                reply.write(Base64.getDecoder().decode(part.getString("data")));
+            }
+            check(Arrays.equals(RESPONSE,reply.toByteArray()),"exact response including short tail");
+            int arrays=android.util.Base64.inputArrays();
+            System.out.println("SYNTHETIC_RESPONSE bytes="+reply.size()+" chunks="+chunks+" encoder_inputs="+arrays);
+            check(chunks>1&&arrays==1,"reuse response input without retaining another chunk");
             check(posts.get()==1&&!leaked.get(),"single local body and no forwarded cookie");
             a.listener.onClosing(a,1001,"");
             check(!relay.isConnected(),"closing immediately stops admission");

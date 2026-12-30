@@ -25,6 +25,8 @@ java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.R52ProcessTest
 java -cp "$tmp" ParseChanged "$here/changed.txt" "$src"
 unset PYTHONOPTIMIZE
 python3 -B "$here/test_dex_preflight.py"
+python3 -B "$here/test_loading_callbacks.py"
+python3 -B "$here/test_package_sizes.py"
 python3 "$base/tools/test_live_gecko_window_handoff.py"
 python3 "$base/tools/test_omnipaws_gecko_permission_roundtrip.py"
 python3 "$base/tools/test_ogmem01_storage_safety.py"

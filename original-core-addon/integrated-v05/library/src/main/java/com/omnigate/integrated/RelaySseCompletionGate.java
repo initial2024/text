@@ -12,7 +12,10 @@ final class RelaySseCompletionGate {
     private static final byte[] COMPACT_DONE="data:[DONE]".getBytes(
         java.nio.charset.StandardCharsets.US_ASCII);
     private static final int MAX_LINE=8192;
-    private final byte[] line=new byte[MAX_LINE];
+    // Keep only the longest terminal marker plus optional CR. Count the
+    // entire logical line separately so long data, comments and overflow
+    // retain their original meaning, even across input fragments.
+    private final byte[] line=new byte[DONE.length+1];
     private int len;
     private boolean overflow;
     private boolean candidateDone;
@@ -32,7 +35,10 @@ final class RelaySseCompletionGate {
                 onLine();
                 len=0;overflow=false;
             }else if(!overflow){
-                if(len<MAX_LINE)line[len++]=b;
+                if(len<MAX_LINE){
+                    if(len<line.length)line[len]=b;
+                    len++;
+                }
                 else {overflow=true;len=0;}
             }
         }
@@ -40,7 +46,7 @@ final class RelaySseCompletionGate {
 
     private void onLine(){
         int count=overflow?0:len;
-        if(count>0 && line[count-1]=='\r')count--;
+        if(count>0 && count<=line.length && line[count-1]=='\r')count--;
         if(!overflow && count==0){
             if(candidateDone){
                 if(nonDoneData)invalidDoneEvent=true;

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Synthetic probe inputs. No package creation, device, signing key or SDK."""
 from contextlib import redirect_stdout
+import hashlib
 import io
+import zipfile
 import json
 from pathlib import Path
 import subprocess
@@ -10,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import dex_preflight as gate
+from release_preflight import verify_local_jar
 
 
 BADGING = "package: name='com.omnigate.core' versionCode='1055' versionName='synthetic'"
@@ -19,6 +22,40 @@ Verified using v2 scheme (APK Signature Scheme v2): true
 Number of signers: 1
 Signer #1 certificate SHA-256 digest: {gate.CERT_SHA}
 """
+
+
+class LocalJarStreams(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "synthetic.zip"
+        self.members = ("example/Main.class",)
+        with zipfile.ZipFile(self.path, "x") as archive:
+            archive.writestr(self.members[0], b"\xca\xfe\xba\xbe" + b"a" * 131072)
+        self.content = self.path.read_bytes()
+
+    def test_streamed_digest_and_source(self):
+        digest, names = verify_local_jar(self.path, self.members, io.BytesIO(self.content))
+        self.assertEqual(digest, hashlib.sha256(self.content).hexdigest())
+        self.assertEqual(names, list(self.members))
+        self.assertEqual(verify_local_jar(self.path, self.members, None), (digest, names))
+
+    def test_reject_short_long_and_changed_source(self):
+        for source in (self.content[:-1], self.content + b"x",
+                       self.content[:65536] + b"b" + self.content[65537:]):
+            with self.subTest(size=len(source)), self.assertRaises(ValueError):
+                verify_local_jar(self.path, self.members, io.BytesIO(source))
+
+    def test_crc_check_reaches_end_of_class(self):
+        self.path.write_bytes(self.content.replace(b"a" * 131072, b"a" * 131071 + b"x"))
+        with self.assertRaises(ValueError):
+            verify_local_jar(self.path, self.members, None)
+
+    def test_reject_nonclass_payload(self):
+        with zipfile.ZipFile(self.path, "w") as archive:
+            archive.writestr(self.members[0], b"invalid")
+        with self.assertRaises(ValueError):
+            verify_local_jar(self.path, self.members, None)
 
 
 class Evidence(unittest.TestCase):

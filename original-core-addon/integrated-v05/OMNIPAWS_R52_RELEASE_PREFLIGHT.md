@@ -2,6 +2,8 @@
 
 基线为 R5.1 `020c85c720666a654ce8ef76e0b9c4bfe91c67c0`。按 [QA_AGENT.md Q 节](../../QA_AGENT.md#q-omnipaws-账号空间长期验收指引) 执行源码验收。浏览器探针和原生兼容边界见 [R5.1 验证说明](OMNIPAWS_R51_VERIFICATION.md)。
 
+构建主机内存、模拟运行时资源、历史归档体积及独立设备计量方法见[性能实测与复测方法](OMNIPAWS_PERFORMANCE.md)。
+
 ## 版本、签名和依赖
 
 | 检查对象 | 实测或源码记录 |
