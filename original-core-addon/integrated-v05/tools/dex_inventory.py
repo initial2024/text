@@ -26,7 +26,24 @@ def _uleb128(data, off):
             return n, off
     raise DexFormatError("ULEB128 too long")
 
-def inventory(data):
+def final_superclass_conflicts(hierarchies):
+    """Check only edges whose two endpoints are defined in the same APK.
+
+    A compile-only or platform superclass may be outside the archive. Class
+    uniqueness is a separate gate. The order of the DEX files must not matter.
+    """
+    final = {name: source for source, classes in hierarchies.items()
+             for name, (flags, _) in classes.items() if flags & 0x0010}
+    issues = []
+    for source, classes in hierarchies.items():
+        for child, (_, parent) in classes.items():
+            if parent in final:
+                issues.append({"subclass": child, "subclass_dex": source,
+                               "final_superclass": parent, "superclass_dex": final[parent]})
+    return sorted(issues, key=lambda issue: (issue["subclass"], issue["subclass_dex"]))
+
+
+def inventory(data, *, hierarchy=None):
     if len(data) < 0x70 or data[:4] != b"dex\n" or data[7] != 0:
         raise DexFormatError("Invalid DEX magic")
     if _u4(data, 0x20) != len(data) or _u4(data, 0x24) != 0x70:
@@ -70,6 +87,15 @@ def inventory(data):
         descriptor = types[class_idx]
         if descriptor in classes:
             raise DexFormatError("Duplicate class definition in DEX")
+        if hierarchy is not None:
+            parent_idx = _u4(data, at+8)
+            if parent_idx == 0xffffffff:  # NO_INDEX, java.lang.Object
+                parent = None
+            elif parent_idx >= len(types):
+                raise DexFormatError("Superclass type index out of range")
+            else:
+                parent = types[parent_idx]
+            hierarchy[descriptor] = (_u4(data, at+4), parent)
         class_data_off = _u4(data, at+24)
         defined_methods = set()
         if class_data_off:

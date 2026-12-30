@@ -151,6 +151,7 @@ class FileGate(unittest.TestCase):
     """Exercise CLI logic with in-memory class definitions and verifier responses."""
 
     def setUp(self):
+        self.issues = {"host": [], "candidate": []}
         self.names = {"host": [set(gate.REQUIRED)], "candidate": [set(gate.REQUIRED)]}
         self.codes = {"host": 1055, "candidate": 1056}
         self.argv = ["--host", "host", "--candidate", "candidate", "--deps", "deps",
@@ -167,7 +168,8 @@ class FileGate(unittest.TestCase):
 
     def inspect(self, path, role, args):
         files = {f"{role}/{i}": names for i, names in enumerate(self.names[role])}
-        return dict(gate.summarize(files), version_code=self.codes[role]), files
+        return dict(gate.summarize(files), version_code=self.codes[role],
+                    final_superclass_conflicts=self.issues[role]), files
 
     def probe(self, expected=1):
         out = io.StringIO()
@@ -178,6 +180,18 @@ class FileGate(unittest.TestCase):
         self.assertIs(result["release_ready"], False)
         self.assertIn("gradle_resolution", result["unverified"])
         return result
+
+    def test_host_conflict_reported_independently_of_candidate(self):
+        self.issues["host"] = [{"subclass": "Lold/Child;", "final_superclass": "Lold/Base;"}]
+        result = self.probe(0)
+        self.assertEqual(result["host"]["final_superclass_conflicts"], self.issues["host"])
+        self.assertEqual(result["candidate"]["final_superclass_conflicts"], [])
+
+    def test_candidate_cannot_inherit_final_class_even_if_host_did(self):
+        self.issues["candidate"] = [{"subclass": "Lold/Child;", "final_superclass": "Lold/Base;"}]
+        for historical in ([], self.issues["candidate"]):
+            self.issues["host"] = historical
+            self.assertIn("candidate: subclass of final class", self.probe()["file_errors"])
 
     def test_complete_files_are_never_release_approval(self):
         self.assertEqual(self.probe(0)["file_errors"], [])

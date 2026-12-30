@@ -16,7 +16,7 @@ from release_preflight import MEMBERS, jar_gate
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_dex_integrity import check_dex
-from dex_inventory import DexFormatError, inventory
+from dex_inventory import DexFormatError, final_superclass_conflicts, inventory
 from verify_private_omnigate_translation_apk import CERT_SHA, EXPECTED_PACKAGE
 
 # Reproduce the seven R5.2 local compile/test inputs. These digests are not
@@ -121,9 +121,9 @@ def dex_names(names):
     return expected
 
 
-def definitions(data):
+def definitions(data, *, hierarchy=None):
     check_dex(data)
-    classes = set(inventory(data))
+    classes = set(inventory(data, hierarchy=hierarchy))
     if not classes or any(not re.fullmatch(r"L[^\ufffd;\x00]+;", c) for c in classes):
         raise Rejected("empty or unsupported DEX definitions")
     return classes
@@ -154,7 +154,10 @@ def inspect_apk(path, role, args):
     record = verify(path, args.aapt2, args.apksigner)
     with zipfile.ZipFile(path) as archive:
         names = dex_names(archive.namelist())
-        files = {role + "/" + n: definitions(archive.read(n)) for n in names}
+        hierarchies = {n: {} for n in names}
+        files = {role + "/" + n: definitions(archive.read(n), hierarchy=hierarchies[n])
+                 for n in names}
+        record["final_superclass_conflicts"] = final_superclass_conflicts(hierarchies)
         core = archive.read(CORE).decode().strip() if CORE in archive.namelist() else None
     if digest(path) != before:
         raise Rejected("input changed during checks")
@@ -207,6 +210,10 @@ def audit(args):
             errors.append(role + ": duplicate class definitions")
         if not all(record["required_owners"].values()):
             errors.append(role + ": missing required class")
+        # Keep the signed baseline available for comparison with a corrected
+        # candidate. The historical graph must never mask a candidate error.
+        if role == "candidate" and record.get("final_superclass_conflicts"):
+            errors.append("candidate: subclass of final class")
         if role == "host":
             host = files
         elif host and record["version_code"] <= result["host"]["version_code"]:

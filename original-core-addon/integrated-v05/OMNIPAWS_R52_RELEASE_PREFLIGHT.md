@@ -52,6 +52,22 @@ python3 -B "$tests/dex_preflight.py" --host "$HOST" --candidate "$CANDIDATE" \
 | 编译输入 | Core 1.13.1 为非传递 `compileOnly`。它有 851/873 个类名已存在于宿主，Kotlin 1.9.10 为 958/966，OkHttp 4.12.0 为 317/317，Okio JVM 3.6.0 为 107/107。这里统计 JAR 条目，独立 DEX 按实际定义计数。 |
 | 候选与安装状态 | 未提供候选包。以 1055 同时作两侧输入，因版本未增加被拒绝。冻结原包作宿主时未通过 apksigner。1062 仅有历史审计记录。以上均不能确定设备安装版本或下一版本号。 |
 
+### 兼容层和翻译依赖的继承检查
+
+在仓库根目录对已有的完整单包执行以下只读检查。未签名样本也可以检查 DEX 结构。签名、版本和设备验收仍需单独通过。
+
+```bash
+python3 -B original-core-addon/integrated-v05/tools/check_dex_integrity.py "$CANDIDATE"
+```
+
+- 工具读取全部顶层 DEX 的类定义和父类。若包内的类继承了同包中带有 `ACC_FINAL` 的类，退出 2，并指出子类、父类和所在 DEX。它也会拒绝重复类。包外定义的父类需要另行核验。
+- `dex_preflight.py` 对验签通过的宿主和候选分别报告 `final_superclass_conflicts`。宿主可以带着历史问题作为对照。候选出现同样的问题会被拒绝，未签名输入仍在身份检查处停止。假设追加场景只做类名冲突统计。
+- 保存的 1055 宿主和基于 `c4d6e35` 的本地未签名 1066 均有同一问题。旧版 `okhttp3.OkHttpClient$1` 位于 `classes5.dex`，父类 `okhttp3.internal.Internal` 位于 `classes4.dex`，后者已是 final。它们的类名没有重复。混合版本 JVM 对照复现了 `IncompatibleClassChangeError`。实际 Android 是否加载到该类仍未验证。
+- 两个独立配置分别选择 OkHttp 4.12.0 / Okio JVM 3.6.0 和 OkHttp 3.0.0 / Okio 1.6.0。在隔离副本中让 Gradle 同时解析直接依赖时，选出了 4.12.0 和 3.6.0。交付前必须从同一份已核验的完整依赖图构建，并复核宿主、翻译、资源和签名。保留同名类的第一份、再拼入其余旧类会留下不兼容的内部调用。
+- 54 个历史未解析成员中，51 个有指令引用，3 个只出现在 `EnclosingMethod` 元数据中。另有 21 个指向 OkHttp 可选 TLS 提供程序的引用。上游发布的 4.12.0 JAR 的 `META-INF/proguard/okhttp3.pro` 说明了这些提供程序的可选性。没有改变系统证书或 TLS 设置。继承检查不能代替完整成员链接、反射和真机测试。
+- 同一份翻译 DEX 还包含 132 个独立于上述网络库的包内成员缺口。对保存样本和 1066，核对包内定义、父类、接口和 SDK 35 后，112 个签名有 228 处指令引用，另 20 个只见于 `EnclosingMethod`。原翻译归档的未合并类可解析全部 132 个。涉及 AndroidX、Google Play 服务、Kotlin 及协程。静态引用不能证明 Android 必然执行这些路径。
+- 仅在 DEX 副本中试验排除 138 个未被联合依赖图选中的旧网络类，保留类的 D8 逐类投影一致，网络库的未解析签名降为零。上述 132 个缺口仍在。此试验不作为交付方案。需由原构建方提供同版本可编译宿主、依赖锁与合并规则，按单一依赖图重建后重做完整链接与设备验收。
+
 ### Gradle 离线依赖验收
 
 在 `82ea947` 的构建配置上，用 [Gradle 8.10.2](https://services.gradle.org/distributions/gradle-8.10.2-bin.zip.sha256)、AGP 8.7.3、Java 21 和 Android SDK 35 重新解析。Gradle 发行包 SHA-256 为 `31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26`。首次用独立缓存读取官方仓库，随后离线复测。下面三个配置共 76 条制品记录，跨配置去重后为 64 个制品。对照文件名、坐标、字节数及 SHA-256，两次结果一致。

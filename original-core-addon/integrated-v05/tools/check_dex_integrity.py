@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fail closed on invalid Android DEX string ordering before signing or release.
+"""Check DEX integrity and in-package final superclasses before signing.
 
 This checks ALL classes*.dex members within an APK; rejects broken Adler32,
 SHA-1, malformed string data and unsorted string_ids. Does not require Android
-SDK or any signing keys. Checks structure, not Android runtime behavior.
+SDK or signing keys. Android runtime linkage needs separate validation.
 """
 from __future__ import annotations
 import argparse
@@ -13,6 +13,8 @@ import struct
 import sys
 import zipfile
 import zlib
+
+from dex_inventory import final_superclass_conflicts, inventory
 
 
 def uleb128(data: bytes, p: int) -> tuple[int, int]:
@@ -51,11 +53,8 @@ def check_dex(data: bytes) -> dict:
     return {"string_ids": size, "string_order": "PASS", "sha1": "PASS", "adler32": "PASS"}
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("apk", help="APK path; no secrets required")
-    args = parser.parse_args()
-    with zipfile.ZipFile(args.apk) as archive:
+def check_archive(path):
+    with zipfile.ZipFile(path) as archive:
         bad = archive.testzip()
         if bad:
             raise ValueError("APK ZIP CRC failed: " + bad)
@@ -64,10 +63,30 @@ def main() -> None:
              if n == "classes.dex" or (n.startswith("classes") and n.endswith(".dex"))),
             key=lambda n: (0 if n == "classes.dex" else 1, n),
         )
-        if not names:
+        if "classes.dex" not in names:
             raise ValueError("Missing classes.dex")
-        results = {name: check_dex(archive.read(name)) for name in names}
-    print(json.dumps({"status": "PASS_DEX_INTEGRITY", "dex_files": results}, indent=2))
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate DEX entry")
+        results, hierarchies, seen = {}, {}, set()
+        for name in names:
+            data = archive.read(name)
+            results[name] = check_dex(data)
+            hierarchies[name] = {}
+            classes = inventory(data, hierarchy=hierarchies[name])
+            if not seen.isdisjoint(classes):
+                raise ValueError("Duplicate DEX class definition across files")
+            seen.update(classes)
+        conflicts = final_superclass_conflicts(hierarchies)
+        if conflicts:
+            raise ValueError("Subclass of final class: " + json.dumps(conflicts[0]))
+    return {"status": "PASS_DEX_INTEGRITY", "dex_files": results}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("apk", help="APK path; no secrets required")
+    args = parser.parse_args()
+    print(json.dumps(check_archive(args.apk), indent=2))
 
 
 if __name__ == "__main__":
