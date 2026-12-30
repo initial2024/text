@@ -72,10 +72,38 @@ public final class TransportTest {
         check(msg!=null,"missing reply frame");
         return new JSONObject(msg);
     }
+    // No bind/accept. Exercise the production ownership checks with an
+    // inert server socket and synthetic application preferences.
+    private static SidecarProxyServer listener()throws Exception{
+        var server=new SidecarProxyServer(null);
+        Field running=SidecarProxyServer.class.getDeclaredField("running");
+        Field socket=SidecarProxyServer.class.getDeclaredField("serverSocket");
+        Field owner=LocalProxyRuntime.class.getDeclaredField("proxy");
+        running.setAccessible(true);socket.setAccessible(true);owner.setAccessible(true);
+        socket.set(server,new ServerSocket(){@Override public boolean isBound(){return true;}});
+        running.setBoolean(server,true);
+        owner.set(null,server);
+        return server;
+    }
+    private static void blocked(SidecarProxyServer owner,String url)throws Exception{
+        URL target=new URL(url);
+        try{LocalProxyRuntime.open(owner,target);throw new AssertionError("unexpected admission");}
+        catch(IOException expected){checks++;}
+    }
     public static void main(String[] args)throws Exception{
         URL.setURLStreamHandlerFactory(protocol->{
             if(!"http".equals(protocol)&&!"https".equals(protocol))return null;
-            return new URLStreamHandler(){protected URLConnection openConnection(URL url){return new Http(url);}};
+            return new URLStreamHandler(){
+                protected URLConnection openConnection(URL url){
+                    if(!"https".equals(url.getProtocol()))throw new AssertionError("local proxy selection");
+                    return new Http(url);
+                }
+                protected URLConnection openConnection(URL url, java.net.Proxy proxy){
+                    if(proxy!=java.net.Proxy.NO_PROXY||!"127.0.0.1".equals(url.getHost()))
+                        throw new AssertionError("unexpected direct connection");
+                    return new Http(url);
+                }
+            };
         });
         Context c=new Context();
         GatewayApp.initialize(c);
@@ -103,6 +131,15 @@ public final class TransportTest {
         prefs.failCommit=false;
         GatewayApp.saveRelayPair("https://one.invalid",other);
         check(GatewayApp.tunnelEnabled()&&GatewayApp.relayKey().equals(other),"explicit pairing restored");
+        for(String bad:List.of("http://one.invalid","https://user@one.invalid","https://one.invalid/path",
+                "https://one.invalid?key=test","https://localhost.","https://127.0.0.2","https://[::1]")){
+            prefs.edit().putString("relay_base_url",bad).commit();
+            check(GatewayApp.relayBaseUrl().isEmpty()&&GatewayApp.relayWebSocketUrl().isEmpty(),
+                "invalid persisted origin must be inert");
+            check(bad.equals(prefs.getString("relay_base_url","")),"never repair settings on read");
+        }
+        prefs.edit().putString("relay_base_url","https://ONE.invalid/").commit();
+        check("wss://one.invalid/__device".equals(GatewayApp.relayWebSocketUrl()),"normalize saved HTTPS origin");
         check(parsed("Content-Length: 2","{}"),"normal request");
         check(!parsed("Transfer-Encoding:\r\nContent-Length: 2","{}"),"empty transfer encoding");
         check(!parsed("Content-Length: +2","{}"),"signed length");
@@ -117,6 +154,27 @@ public final class TransportTest {
         check(!parsed("Transfer-Encoding: chunked","2\r\n{}x\r\n0\r\n\r\n"),"invalid chunk terminator");
         check(!parsed("Transfer-Encoding: chunked","2\r\n{}\r\n0\r\n"),"truncated trailers");
         check(!parsed("X-Api-Key : ambiguous",""),"ambiguous credential name");
+        String health="http://127.0.0.1:8787/health";
+        blocked(LocalProxyRuntime.owner(),health);
+        var retired=listener();
+        var probe=LocalProxyRuntime.open(retired,new URL(health));
+        check(!probe.getInstanceFollowRedirects()&&!probe.getUseCaches(),"local health redirects and caches disabled");
+        for(String destination:List.of("http://example.invalid:8787/health","http://127.0.0.1:9999/health",
+                "http://x@127.0.0.1:8787/health",health+"#fragment","https://127.0.0.1:8787/health"))
+            blocked(retired,destination);
+        var stale=new CloudflareRelayClient(GatewayApp.relayWebSocketUrl(),
+            GatewayApp.effectivePublicUrl(),other,8787,s->{});
+        try{
+            stale.start();
+            var ws=next();
+            LocalProxyRuntime.stop();
+            listener();
+            blocked(retired,health);
+            check(!stale.isConnected()&&!LocalProxyRuntime.owns(retired),"replacement never inherits relay");
+            ws.listener.onMessage(ws,"{\"type\":\"req\",\"id\":\"old\",\"method\":\"POST\",\"path\":\"/v1/chat/completions\",\"body\":\"e30=\"}");
+            ws.listener.onFailure(ws,new IOException(),null);
+            check(!stale.isRunning()&&ws.frames.isEmpty()&&posts.get()==0,"no stale local post or retry");
+        }finally{stale.stop();}
         CloudflareRelayClient relay=new CloudflareRelayClient(GatewayApp.relayWebSocketUrl(),
             GatewayApp.effectivePublicUrl(),other,8787,s->{});
         try{
@@ -179,6 +237,22 @@ public final class TransportTest {
                     "terminal close and TLS failures never auto-reconnect");
             }finally{terminal.stop();}
         }
-        System.out.println("R5/R5.1 TRANSPORT JVM PASS checks="+checks+" POST_WRITES="+posts.get()+" DISTINCT_POSTS=2 NETWORK=FAKE");
+        RelayRuntime.ensureStarted();
+        var granted=next();
+        check(RelayRuntime.isConnected(),"explicit live relay");
+        LocalProxyRuntime.stop();
+        listener();
+        check(RelayRuntime.ensureStarted().contains("手动")&&!RelayRuntime.isStarted()&&OkHttpClient.opened.isEmpty(),
+            "ensureStarted will not transfer socket ownership or reconnect on listener replacement");
+        RelayRuntime.restart();
+        granted=next();
+        check(RelayRuntime.isConnected(),"explicit restart binds current listener");
+        GatewayApp.setTunnelEnabled(false);
+        GatewayApp.setTunnelEnabled(true);
+        check(!RelayRuntime.isStarted(),"disable and re-enable cannot recycle old authorization");
+        granted.listener.onOpen(granted,null);
+        check(!RelayRuntime.isStarted()&&!RelayRuntime.isConnected(),"revoked socket cannot revive");
+        LocalProxyRuntime.stop();
+        System.out.println("R5/R5.1/R5.3 TRANSPORT JVM PASS checks="+checks+" POST_WRITES="+posts.get()+" DISTINCT_POSTS=2 NETWORK=FAKE");
     }
 }

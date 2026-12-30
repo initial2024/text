@@ -40,6 +40,13 @@ public final class RelayRuntime {
             GatewayApp.setTunnelStatus("Relay 配对 Key 未配置或长度无效");
             return GatewayApp.tunnelStatus();
         }
+        if(relay!=null&&!relay.ownsLocalListener()){
+            // Do not transfer an authenticated socket or renew its retry
+            // budget when the listener is replaced behind it.
+            stop();
+            GatewayApp.setTunnelStatus("本地服务已变化，请确认后手动重新连接 Relay");
+            return GatewayApp.tunnelStatus();
+        }
         if(!LocalProxyRuntime.isListening() && !LocalProxyRuntime.start()){
             GatewayApp.setTunnelStatus("本地 8787 未就绪；Relay 未连接");
             return GatewayApp.tunnelStatus();

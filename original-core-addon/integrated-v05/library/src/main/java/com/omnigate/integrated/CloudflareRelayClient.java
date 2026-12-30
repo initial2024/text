@@ -30,6 +30,7 @@ public final class CloudflareRelayClient {
     private final String publicBase;
     private final String relayKey;
     private final int localPort;
+    private final SidecarProxyServer localOwner;
     private final StatusListener listener;
     private final ExecutorService requestPool = Executors.newCachedThreadPool();
     // Keep public Relay request concurrency bounded, independent of streams.
@@ -44,9 +45,11 @@ public final class CloudflareRelayClient {
     private final RelayConnectionEpoch epochs = new RelayConnectionEpoch();
     public boolean isConnected(){return running&&epochs.isConnected()&&configured();}
     boolean isRunning(){return running&&configured();}
+    boolean ownsLocalListener(){return LocalProxyRuntime.owns(localOwner);}
     private boolean configured(){
         try{
-            return GatewayApp.tunnelEnabled()&&relayKey!=null&&relayKey.equals(GatewayApp.relayKey())&&
+            return localPort==SidecarProxyServer.LISTEN_PORT&&ownsLocalListener()&&
+                !publicBase.isEmpty()&&GatewayApp.tunnelEnabled()&&relayKey!=null&&relayKey.equals(GatewayApp.relayKey())&&
                 publicBase.equals(GatewayApp.effectivePublicUrl())&&wsUrl.equals(GatewayApp.relayWebSocketUrl());
         }catch(RuntimeException invalid){return false;}
     }
@@ -83,6 +86,7 @@ public final class CloudflareRelayClient {
         this.publicBase = publicBase;
         this.relayKey = relayKey;
         this.localPort = localPort;
+        this.localOwner = LocalProxyRuntime.owner();
         this.listener = listener;
         this.client = new OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -269,6 +273,11 @@ public final class CloudflareRelayClient {
             status("Relay 限流或鉴权熔断 · "+allowed.code);
             return;
         }
+        if(!configured()){
+            running=false;
+            status("本地监听或配对已变更，请确认后手动连接");
+            return;
+        }
         if(reconnectAttempt>=MAX_TRANSIENT_RECONNECTS){
             running=false;
             status("Relay 瞬时故障重连已达本地上限 · 不再自动尝试");
@@ -295,12 +304,14 @@ public final class CloudflareRelayClient {
         requestPool.execute(() -> {
             HttpURLConnection conn = null;
             try {
+                if(!current(generation,owner))return;
                 conn = (HttpURLConnection) new URL(
                         publicBase + "/__relay_health").openConnection();
                 conn.setConnectTimeout(10_000);
                 conn.setReadTimeout(10_000);
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
+                if(!current(generation,owner))return;
                 if (conn.getResponseCode() != 200) {
                     statusIfCurrent(generation, owner, "Relay 已连，但公网探针失败 · HTTP " + conn.getResponseCode());
                     return;
@@ -388,8 +399,8 @@ public final class CloudflareRelayClient {
                 !("GET".equals(method)||"POST".equals(method))||!current(generation,owner))
                 throw new java.io.IOException("relay_route_unavailable");
 
-            conn = (HttpURLConnection) new URL(
-                    "http://127.0.0.1:" + localPort + path).openConnection();
+            conn = LocalProxyRuntime.open(localOwner,new URL(
+                    "http://127.0.0.1:" + localPort + path));
             conn.setRequestMethod(method);
             conn.setConnectTimeout(10_000);
             // Do not end a still-running native model response at 620s.
@@ -437,7 +448,7 @@ public final class CloudflareRelayClient {
                 }
             }
 
-            if(!current(generation,owner)&&!"POST".equals(method))return;
+            if(!current(generation,owner))return;
             int code = conn.getResponseCode();
             JSONObject responseHeaders = new JSONObject();
             for (Map.Entry<String, java.util.List<String>> entry
@@ -564,7 +575,7 @@ public final class CloudflareRelayClient {
             RelayQueuePacer.Decision decision=pacer.observe(
                 owner.queueSize(),
                 android.os.SystemClock.elapsedRealtime(),
-                epochs.isCurrent(generation,owner));
+                current(generation,owner));
             if(decision==RelayQueuePacer.Decision.READY)return true;
             if(decision!=RelayQueuePacer.Decision.WAIT)return false;
             try{Thread.sleep(75L);}

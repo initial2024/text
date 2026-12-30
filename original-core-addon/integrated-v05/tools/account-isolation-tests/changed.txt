@@ -34,6 +34,7 @@ LocalContextLedger.java
 LocalContextUi.java
 LocalPasswordCenter.java
 LocalProviderSummaryUi.java
+LocalProxyRuntime.java
 LocalReviewedSummaryStore.java
 MainAccountRequestGuard.java
 MainAccountRoutePolicy.java

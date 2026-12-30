@@ -400,7 +400,7 @@ public final class AttachmentApiBridge {
             baseline=OriginalCoreBridge.inspectVerifiedApiAnswer().optString("answer","");
             URL url=new URL("http://127.0.0.1:"+binding.port
                 +"/v1/chat/completions");
-            c=(HttpURLConnection)url.openConnection();
+            c=(HttpURLConnection)url.openConnection(java.net.Proxy.NO_PROXY);
             c.setRequestMethod("POST");
             c.setConnectTimeout(10000);
             c.setReadTimeout(0); // Never cancel a still-generating model reply

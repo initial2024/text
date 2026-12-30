@@ -1039,15 +1039,20 @@ public final class CompatSettingsActivity extends Activity {
         if(!GatewayApp.autoStartEnabled()){
             healthState.setText("本地 API 已关闭；未进行端口探测");return;
         }
+        final var healthOwner=LocalProxyRuntime.owner();
+        if(healthOwner==null){
+            healthState.setText("本应用未监听 8787，未发送鉴权信息");return;
+        }
         healthState.setText("正在读取 /health …");
         new Thread(() -> {
             HttpURLConnection c = null;
             String result;
             try {
-                c = (HttpURLConnection)new URL("http://127.0.0.1:8787/health").openConnection();
+                c = LocalProxyRuntime.open(healthOwner,new URL("http://127.0.0.1:8787/health"));
                 c.setRequestProperty("Authorization",GatewayApp.localApiHeader());
                 c.setConnectTimeout(3000);
                 c.setReadTimeout(3000);
+                LocalProxyRuntime.requireOwner(healthOwner);
                 int code = c.getResponseCode();
                 try (InputStream in = c.getInputStream()) {
                     ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -1085,6 +1090,10 @@ public final class CompatSettingsActivity extends Activity {
             String captured = result;
             main.post(() -> {
                 if (!isDestroyed()) {
+                    if(!LocalProxyRuntime.owns(healthOwner)){
+                        healthState.setText("本地服务已变化，请重新检查");
+                        return;
+                    }
                     healthState.setText(captured);
                     healthState.setTextColor(captured.contains("server.isRunning=true")
                         ? 0xFF216B51 : 0xFFA65831);
@@ -1225,7 +1234,8 @@ public final class CompatSettingsActivity extends Activity {
             uploadState.setText("请先选择图片或文件");
             return;
         }
-        if (!LocalProxyRuntime.isListening()) {
+        final var localOwner=LocalProxyRuntime.owner();
+        if (localOwner==null) {
             uploadState.setText("请先启动本地 8787 服务");
             return;
         }
@@ -1270,6 +1280,7 @@ public final class CompatSettingsActivity extends Activity {
             String result;
             try(var handoff=new MainAccountRequestGuard.Handoff(binding)) {
                 binding.requireCurrent();
+                LocalProxyRuntime.requireOwner(localOwner);
                 ByteArrayOutputStream file = new ByteArrayOutputStream();
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
                     if (in == null) throw new java.io.IOException("无法读取附件");
@@ -1301,7 +1312,7 @@ public final class CompatSettingsActivity extends Activity {
                     .put("messages", new JSONArray().put(new JSONObject()
                         .put("role", "user").put("content", text)));
                 byte[] body = json.toString().getBytes(StandardCharsets.UTF_8);
-                c = (HttpURLConnection)new URL(LOCAL_URL + "/chat/completions").openConnection();
+                c = LocalProxyRuntime.open(localOwner,new URL(LOCAL_URL + "/chat/completions"));
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(0);
                 c.setRequestMethod("POST");
@@ -1312,9 +1323,11 @@ public final class CompatSettingsActivity extends Activity {
                 c.setDoOutput(true);
                 c.setFixedLengthStreamingMode(body.length);
                 binding.requireCurrent();
+                LocalProxyRuntime.requireOwner(localOwner);
                 if(selectedOwner!=owner)throw new java.io.IOException("attachment_owner_lost");
                 try (OutputStream output = c.getOutputStream()) {
                     binding.requireCurrent();
+                    LocalProxyRuntime.requireOwner(localOwner);
                     if(selectedOwner!=owner)throw new java.io.IOException("attachment_owner_lost");
                     output.write(body);
                 }

@@ -86,9 +86,14 @@ public final class WindowScopeTest {
         s.open=false;
         ok(denied(active.intercept(args,false)),"closed engine");
         s.open=true;
+        var expired=active.currentPage();
         live[0]=false;
         ok(denied(active.intercept(args,true)),"window no longer live");
+        var unavailable=active.currentPage();
         live[0]=true;
+        ok(!expired.getAsBoolean()&&!unavailable.getAsBoolean(),"old page approval revived after owner loss");
+        ok(active.currentPage().getAsBoolean(),"fresh action after confirmed recovery");
+        var pending=active.currentPage();
         c.p.data.remove("glm.0");
         ok(denied(active.intercept(args,false))&&!c.p.data.containsKey("glm.0"),"no repair on lookup");
         c.p.data.put("glm.0",a);
@@ -101,6 +106,16 @@ public final class WindowScopeTest {
         ok(denied(active.intercept(args,false))&&b.equals(savedContextId(c,"glm",1)),"reassigned slot");
         c.p.data.putAll(before);
         ok(active.getAsBoolean(),"matching registration");
+        ok(!pending.getAsBoolean(),"temporary registration loss must expire approvals");
+        GeckoSession.ContentDelegate delegate=(session,response)->{};
+        s.setContentDelegate(delegate);
+        var transfer=GeckoWindowScope.transfer(s,a,delegate,"getContentDelegate");
+        ok(transfer.getAsBoolean(),"new transfer tied to live delegate");
+        s.setContentDelegate(null);
+        ok(!transfer.getAsBoolean(),"removed delegate invalidates pending action");
+        s.setContentDelegate(delegate);
+        ok(!transfer.getAsBoolean()&&GeckoWindowScope.transfer(s,a,delegate,"getContentDelegate").getAsBoolean(),
+            "restoring a delegate cannot revive its old confirmation");
         var other=new GeckoRuntime();
         ok(GeckoEmptyLoginStorage.install(other),"independent runtime");
         runtime.setAutocompleteStorageDelegate(other.getAutocompleteStorageDelegate());

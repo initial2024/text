@@ -106,7 +106,13 @@ public final class GatewayApp {
         }
     }
     public static boolean tunnelEnabled(){return !pairingUncertain&&autoStartEnabled() && prefs().getBoolean("relay_enabled",false);}
-    public static void setTunnelEnabled(boolean enabled){prefs().edit().putBoolean("relay_enabled",enabled && autoStartEnabled()).apply();}
+    public static void setTunnelEnabled(boolean enabled){
+        synchronized(RelayRuntime.class){
+            boolean allow=enabled&&autoStartEnabled();
+            prefs().edit().putBoolean("relay_enabled",allow).apply();
+            if(!allow)RelayRuntime.stop();
+        }
+    }
     public static String relayKey(){return prefs().getString("relay_key","");}
     public static void setRelayKey(String v) {
         synchronized(RelayRuntime.class){saveRelayPair(relayBaseUrl(),v);}
@@ -177,13 +183,15 @@ public final class GatewayApp {
         prefs().edit().putString("upstream_api_key",s).apply();
     }
     public static String relayBaseUrl(){
-        String v=prefs().getString("relay_base_url","");
-        if(!v.isEmpty())return v;
-        // Upgrade old user-entered settings only; do not resurrect any
-        // former compiled-in hostname or mark a new endpoint verified.
-        String previous=prefs().getString("custom_public_url","");
-        return prefs().getBoolean("custom_public_url_verified",false)
-            ? normalizeRelayBase(previous) : "";
+        // Treat restored preferences like form input. Do not retarget a key
+        // to the legacy origin when the primary entry is present but invalid.
+        try{
+            SharedPreferences p=prefs();
+            String v=p.getString("relay_base_url","");
+            if(!v.isEmpty())return normalizeRelayBase(v);
+            return p.getBoolean("custom_public_url_verified",false)
+                ? normalizeRelayBase(p.getString("custom_public_url","")) : "";
+        }catch(IllegalArgumentException|ClassCastException invalid){return "";}
     }
     public static String normalizeRelayBase(String text){
         String value=text==null?"":text.trim();
@@ -199,13 +207,27 @@ public final class GatewayApp {
                 && !"/".equals(url.getRawPath())))
                 throw new IllegalArgumentException("relay_https_origin_required");
             String host=url.getHost().toLowerCase(java.util.Locale.ROOT);
-            if("localhost".equals(host)||host.endsWith(".localhost")||
-                "127.0.0.1".equals(host)||"0.0.0.0".equals(host))
+            // No DNS lookup. Reject ambiguous numeric spellings and local
+            // literals before constructing the authenticated WebSocket URL.
+            String name=host.endsWith(".")?host.substring(0,host.length()-1):host;
+            if("localhost".equals(name)||name.endsWith(".localhost")||
+                (name.matches("[0-9.]+")&&(name.startsWith("127.")||name.startsWith("0.")||
+                    name.split("[.]",-1).length!=4||name.matches(".*(?:^|[.])0[0-9]+.*")))||
+                localIpv6(name))
                 throw new IllegalArgumentException("relay_public_host_required");
             return "https://"+host;
         }catch(java.net.URISyntaxException bad){
             throw new IllegalArgumentException("relay_url_invalid");
         }
+    }
+    private static boolean localIpv6(String name){
+        if(!name.startsWith("["))return false;
+        if(name.indexOf('%')>=0)return true;
+        try{
+            // URI already validated bracketed numeric IPv6. No hostnames.
+            java.net.InetAddress ip=java.net.InetAddress.getByName(name.substring(1,name.length()-1));
+            return ip.isAnyLocalAddress()||ip.isLoopbackAddress();
+        }catch(java.net.UnknownHostException invalid){return true;}
     }
     public static void setRelayBaseUrl(String text){
         synchronized(RelayRuntime.class){saveRelayPair(text,relayKey());}

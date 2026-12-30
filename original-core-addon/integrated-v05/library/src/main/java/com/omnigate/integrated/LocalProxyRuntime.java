@@ -53,6 +53,33 @@ public final class LocalProxyRuntime {
         return proxy != null && proxy.isListening();
     }
 
+    /** One concrete listener per start. Never trust a port number alone. */
+    static synchronized SidecarProxyServer owner(){
+        return GatewayApp.autoStartEnabled()&&isListening()?proxy:null;
+    }
+
+    static boolean owns(SidecarProxyServer expected){
+        return expected!=null&&expected==owner();
+    }
+
+    static void requireOwner(SidecarProxyServer expected)throws java.io.IOException{
+        if(!owns(expected))throw new java.io.IOException("local_listener_changed");
+    }
+
+    static java.net.HttpURLConnection open(SidecarProxyServer expected,java.net.URL url)
+            throws java.io.IOException{
+        requireOwner(expected);
+        if(!"http".equals(url.getProtocol())||!"127.0.0.1".equals(url.getHost())||
+                url.getPort()!=SidecarProxyServer.LISTEN_PORT||url.getUserInfo()!=null||url.getRef()!=null)
+            throw new java.io.IOException("local_endpoint_invalid");
+        // This endpoint is inside this app. External origins retain the
+        // device's normal network configuration.
+        java.net.HttpURLConnection c=(java.net.HttpURLConnection)url.openConnection(java.net.Proxy.NO_PROXY);
+        c.setInstanceFollowRedirects(false);
+        c.setUseCaches(false);
+        return c;
+    }
+
     public static synchronized void stop() {
         if (proxy != null) {
             proxy.shutdown();

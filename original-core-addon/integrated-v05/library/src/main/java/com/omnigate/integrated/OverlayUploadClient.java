@@ -132,6 +132,7 @@ public final class OverlayUploadClient {
         if (model == null || model.isEmpty()) {
             SENDING.set(false); return "无法确认原版模型，会话未通过验收，未提交";
         }
+        final var localOwner=LocalProxyRuntime.owner();
         final MainAccountRequestGuard.Binding binding=MainAccountRequestGuard.bind(ProviderRiskScopes.fromModel(model));
         if(binding==null){SENDING.set(false);return "当前原版会话归属不明，附件未提交";}
         var submission=OverlayAttachmentDraft.snapshot(binding);
@@ -169,8 +170,8 @@ public final class OverlayUploadClient {
                     .put("messages",new JSONArray().put(
                         new JSONObject().put("role","user").put("content",envelope)));
                 byte[] body = req.toString().getBytes(StandardCharsets.UTF_8);
-                conn=(HttpURLConnection)new URL(
-                    "http://127.0.0.1:8787/v1/chat/completions").openConnection();
+                conn=LocalProxyRuntime.open(localOwner,new URL(
+                    "http://127.0.0.1:8787/v1/chat/completions"));
                 conn.setRequestMethod("POST");
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty(MainAccountRequestGuard.Handoff.HEADER,handoff.token);
@@ -185,9 +186,11 @@ public final class OverlayUploadClient {
                 conn.setDoOutput(true);
                 conn.setFixedLengthStreamingMode(body.length);
                 binding.requireCurrent();
+                LocalProxyRuntime.requireOwner(localOwner);
                 if(!submission.current())return;
                 try(OutputStream out=conn.getOutputStream()) {
                     binding.requireCurrent();
+                    LocalProxyRuntime.requireOwner(localOwner);
                     if(!submission.current())return;
                     out.write(body);
                 }
@@ -202,6 +205,7 @@ public final class OverlayUploadClient {
                     }
                 }
                 binding.requireCurrent();
+                LocalProxyRuntime.requireOwner(localOwner);
                 if(!submission.current())return;
                 String raw=response.toString("UTF-8");
                 if(code==502 && raw.contains("no reply")) {

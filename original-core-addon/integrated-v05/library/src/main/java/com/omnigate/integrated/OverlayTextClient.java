@@ -115,6 +115,7 @@ public final class OverlayTextClient {
             return status;
         }
 
+        final var localOwner=LocalProxyRuntime.owner();
         final MainAccountRequestGuard.Binding binding=MainAccountRequestGuard.bind(ProviderRiskScopes.fromModel(model));
         if(editor==null||!editor.matches(binding)){
             SENDING.set(false);
@@ -142,8 +143,8 @@ public final class OverlayTextClient {
                     .put("messages", new JSONArray().put(new JSONObject()
                         .put("role", "user").put("content", markedPrompt)));
                 byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
-                connection = (HttpURLConnection)new URL(
-                    "http://127.0.0.1:8787/v1/chat/completions").openConnection();
+                connection = LocalProxyRuntime.open(localOwner,new URL(
+                    "http://127.0.0.1:8787/v1/chat/completions"));
                 connection.setRequestMethod("POST");
                 connection.setInstanceFollowRedirects(false);
                 connection.setRequestProperty(MainAccountRequestGuard.Handoff.HEADER,handoff.token);
@@ -154,8 +155,10 @@ public final class OverlayTextClient {
                 connection.setDoOutput(true);
                 connection.setFixedLengthStreamingMode(body.length);
                 binding.requireCurrent();
+                LocalProxyRuntime.requireOwner(localOwner);
                 try (OutputStream out = connection.getOutputStream()) {
                     binding.requireCurrent();
+                    LocalProxyRuntime.requireOwner(localOwner);
                     out.write(body);
                 }
 
@@ -178,6 +181,7 @@ public final class OverlayTextClient {
                     }
                 }
                 binding.requireCurrent();
+                LocalProxyRuntime.requireOwner(localOwner);
                 String rawText = new String(raw.toByteArray(), StandardCharsets.UTF_8);
                 if (oversized) {
                     report("上游响应超过 2 MiB，已完整读取但未缓存；"+

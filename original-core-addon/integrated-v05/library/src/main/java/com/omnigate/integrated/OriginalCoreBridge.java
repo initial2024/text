@@ -730,7 +730,7 @@ public final class OriginalCoreBridge {
     }
 
     private static boolean listeningAt(int port) {
-        try(Socket s=new Socket()){
+        try(Socket s=new Socket(java.net.Proxy.NO_PROXY)){
             s.connect(new InetSocketAddress(
                 InetAddress.getByName("127.0.0.1"),port),500);
             return true;
@@ -1210,7 +1210,7 @@ public final class OriginalCoreBridge {
 
     public static boolean isListening() {
         if (isPortConflicted()) return false;
-        try (Socket socket = new Socket()) {
+        try (Socket socket = new Socket(java.net.Proxy.NO_PROXY)) {
             socket.connect(new InetSocketAddress(
                 InetAddress.getByName("127.0.0.1"), configuredPort()), 550);
             return true;

@@ -33,7 +33,14 @@ final class GeckoWindowScope implements BooleanSupplier {
         ready=true;
     }
 
-    @Override public boolean getAsBoolean(){return ready&&matches();}
+    @Override public boolean getAsBoolean(){
+        if(!ready)return false;
+        if(matches())return true;
+        // Once loss of ownership is observed, old page approvals may never
+        // recover, even if registration or the view is restored in place.
+        pageChanged();
+        return false;
+    }
 
     private boolean matches(){
         if(closed||!owner.matches(session)||!GeckoEmptyLoginStorage.verified(runtime))return false;
@@ -53,16 +60,21 @@ final class GeckoWindowScope implements BooleanSupplier {
         GeckoWindowScope scope=active.get(session);
         if(scope==null||!scope.owner.hasId(id))return ()->false;
         BooleanSupplier page=scope.currentPage();
-        return ()->{
-            if(!page.getAsBoolean())return false;
-            try{return session.getClass().getMethod(getter).invoke(session)==delegate;}
-            catch(Exception unavailable){return false;}
+        return new BooleanSupplier(){
+            private boolean valid=true;
+            @Override public boolean getAsBoolean(){
+                if(!valid||!page.getAsBoolean())return false;
+                try{valid=session.getClass().getMethod(getter).invoke(session)==delegate;}
+                catch(Exception unavailable){valid=false;}
+                return valid;
+            }
         };
     }
     void pageChanged(){page++;}
     BooleanSupplier currentPage(){
+        if(!getAsBoolean())return ()->false;
         final long generation=page;
-        return ()->generation==page&&getAsBoolean();
+        return ()->generation==page&&getAsBoolean()&&generation==page;
     }
 
     // null is an ALLOW in the Gecko navigation API. Reject malformed calls

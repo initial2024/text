@@ -862,7 +862,7 @@ public final class SidecarProxyServer {
             URL url = new URL(
                     "http://127.0.0.1:" + port
                             + request.path);
-            upstream = (HttpURLConnection) url.openConnection();
+            upstream = (HttpURLConnection) url.openConnection(java.net.Proxy.NO_PROXY);
             upstream.setRequestMethod(request.method);
             upstream.setConnectTimeout(10_000);
 
