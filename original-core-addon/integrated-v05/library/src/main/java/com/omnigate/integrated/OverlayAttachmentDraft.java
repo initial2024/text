@@ -8,7 +8,8 @@ public final class OverlayAttachmentDraft {
     private static String fileName;
     private static String mime;
     private static String status = "未选择文件";
-    private static String prompt = "请描述附件内容。";
+    private static final String DEFAULT_PROMPT="请描述附件内容。";
+    private static MainAccountRequestGuard.ScopedText prompt;
     private static int revision;
     private static String reply="";
     private static int replySourceChars=0;
@@ -16,7 +17,74 @@ public final class OverlayAttachmentDraft {
     private static final int MAX_REPLY_CHARS=65536;
     private OverlayAttachmentDraft() {}
 
-    public static synchronized void select(byte[] data, String name, String type) {
+    private static String pending;
+    private static MainAccountRequestGuard.Ticket pendingOwner,owner;
+    private static long generation;
+
+    static synchronized String beginPick(MainAccountRequestGuard.Binding binding){
+        pending=java.util.UUID.randomUUID().toString();
+        pendingOwner=new MainAccountRequestGuard.Ticket(binding);
+        generation++;
+        return pending;
+    }
+    static boolean validPick(String token){
+        MainAccountRequestGuard.Ticket ticket;
+        synchronized(OverlayAttachmentDraft.class){
+            if(token==null||!token.equals(pending))return false;
+            ticket=pendingOwner;
+        }
+        return ticket.current()&&pending(token);
+    }
+    private static synchronized boolean pending(String token){return token.equals(pending);}
+    static synchronized void cancelPick(String token,String message){
+        if(token==null||!token.equals(pending))return;
+        pending=null;pendingOwner=null;report(message);
+    }
+    static boolean select(String token,byte[] data,String name,String type){
+        if(!validPick(token))return false;
+        synchronized(OverlayAttachmentDraft.class){
+            if(!pending(token))return false;
+            replace(data,name,type);
+            owner=pendingOwner;
+            pending=null;pendingOwner=null;
+            generation++;
+            return true;
+        }
+    }
+    static final class Submission {
+        final byte[] bytes;
+        final String name,type,question;
+        final long version;
+        private final MainAccountRequestGuard.Ticket ticket;
+        private Submission(MainAccountRequestGuard.Binding binding){
+            ticket=owner;
+            bytes=Arrays.copyOf(content,content.length);
+            name=fileName;type=mime;question=prompt(binding);version=generation;
+        }
+        boolean current(){
+            synchronized(OverlayAttachmentDraft.class){return version==generation&&pending==null;}
+        }
+        boolean publish(String answer,String evidence){
+            if(!ticket.current())return false;
+            synchronized(OverlayAttachmentDraft.class){
+                if(!current())return false;
+                setReply(answer);
+                OverlayTextClient.presentAttachmentReply(answer,evidence,owner);
+                return true;
+            }
+        }
+        void report(String message){
+            synchronized(OverlayAttachmentDraft.class){
+                if(current())OverlayAttachmentDraft.report(message);
+            }
+        }
+    }
+    static synchronized Submission snapshot(MainAccountRequestGuard.Binding binding){
+        if(content==null||pending!=null||owner==null||!owner.matches(binding))return null;
+        setReply("");
+        return new Submission(binding);
+    }
+    private static void replace(byte[] data, String name, String type) {
         if (data == null || data.length == 0 || data.length > 8*1024*1024)
             throw new IllegalArgumentException("Only nonempty files up to 8 MiB");
         clearBytes();
@@ -34,27 +102,36 @@ public final class OverlayAttachmentDraft {
     }
     public static synchronized void clear() {
         clearBytes();
+        generation++;
+        pending=null;pendingOwner=null;owner=null;prompt=null;
         fileName=null; mime=null; status="未选择文件";
         reply=""; replySourceChars=0; replyTruncated=false; revision++;
     }
-    public static synchronized byte[] bytes() {
-        return content == null ? null : Arrays.copyOf(content, content.length);
+    public static String status(){
+        MainAccountRequestGuard.Ticket ticket;
+        synchronized(OverlayAttachmentDraft.class){ticket=owner;}
+        boolean valid=ticket==null||ticket.current();
+        synchronized(OverlayAttachmentDraft.class){
+            return valid&&owner==ticket?status:"附件属于上一会话，请重新选择";
+        }
     }
-    public static synchronized String name() { return fileName; }
-    public static synchronized String mime() { return mime; }
-    public static synchronized String status() { return status; }
     public static synchronized int revision() { return revision; }
     public static synchronized void report(String s) {
         status = s; revision++;
     }
-    public static synchronized String reply() { return reply; }
+    public static String reply(){
+        MainAccountRequestGuard.Ticket ticket;
+        synchronized(OverlayAttachmentDraft.class){ticket=owner;}
+        if(ticket==null||!ticket.current())return "";
+        synchronized(OverlayAttachmentDraft.class){return ticket==owner?reply:"";}
+    }
     public static synchronized int replySourceChars() { return replySourceChars; }
     public static synchronized int replyStoredChars() { return reply.length(); }
     public static synchronized boolean replyTruncated() { return replyTruncated; }
     /** Keep complete recoverable text up to a clearly reported safety bound;
      * never quietly cut a reply at 16k or 8k characters.
      */
-    public static synchronized void setReply(String answer) {
+    private static void setReply(String answer) {
         String source=answer==null?"":answer;
         replySourceChars=source.length();
         int length=Math.min(replySourceChars,MAX_REPLY_CHARS);
@@ -64,8 +141,11 @@ public final class OverlayAttachmentDraft {
         replyTruncated=length<replySourceChars;
         revision++;
     }
-    public static synchronized String prompt() { return prompt; }
-    public static synchronized void setPrompt(String s) {
-        prompt = s == null ? "" : s.substring(0, Math.min(s.length(), 1200));
+    static synchronized String prompt(MainAccountRequestGuard.Binding binding) {
+        return prompt==null?DEFAULT_PROMPT:prompt.read(binding,DEFAULT_PROMPT);
+    }
+    static synchronized void setPrompt(String s,MainAccountRequestGuard.Ticket editor) {
+        if(s!=null&&editor!=null)
+            prompt=new MainAccountRequestGuard.ScopedText(editor,s.substring(0,Math.min(s.length(),1200)));
     }
 }

@@ -387,7 +387,7 @@ public final class AttachmentApiBridge {
         return true;
     }
 
-    static Result execute(Prepared req){
+    static Result execute(Prepared req,MainAccountRequestGuard.Binding binding){
         if(!ACTIVE.compareAndSet(false,true))
             return failure(409,"attachment_request_in_progress",false,"not_submitted");
         HttpURLConnection c=null;
@@ -395,10 +395,10 @@ public final class AttachmentApiBridge {
         boolean submitted=false;
         try {
             JSONObject owner=OriginalCoreBridge.diagnoseActiveNativeOwner();
-            if(!owner.optBoolean("verified",false))
+            if(binding==null||!binding.current()||!owner.optBoolean("verified",false))
                 return failure(409,"native_api_driver_not_verified",false,"not_submitted");
             baseline=OriginalCoreBridge.inspectVerifiedApiAnswer().optString("answer","");
-            URL url=new URL("http://127.0.0.1:"+OriginalCoreBridge.configuredPort()
+            URL url=new URL("http://127.0.0.1:"+binding.port
                 +"/v1/chat/completions");
             c=(HttpURLConnection)url.openConnection();
             c.setRequestMethod("POST");
@@ -413,7 +413,9 @@ public final class AttachmentApiBridge {
             if(!key.isEmpty())c.setRequestProperty("Authorization","Bearer "+key);
             c.setDoOutput(true);
             c.setFixedLengthStreamingMode(req.requestBody.length);
+            binding.requireCurrent();
             try(OutputStream out=c.getOutputStream()){
+                binding.requireCurrent();
                 submitted=true; // An I/O failure may mean unknown delivery, never retry.
                 out.write(req.requestBody);
                 out.flush();
@@ -429,6 +431,7 @@ public final class AttachmentApiBridge {
                     raw.write(buf,0,n);
                 }
             }
+            if(!binding.current())return failure(502,"native_owner_changed",true,"unknown_no_retry");
             if(code==200){
                 try {
                     JSONObject upstream=new JSONObject(
@@ -450,7 +453,7 @@ public final class AttachmentApiBridge {
                     "original_native_http_"+code,true,"not_retried");
             // Original 502 (or an empty HTTP200) is a transport failure,
             // NOT evidence that the image was never submitted.
-            String answer=OverlayUploadClient.correlatedRecovery(req.requestId,baseline);
+            String answer=OverlayUploadClient.correlatedRecovery(req.requestId,baseline,binding);
             if(answer!=null)
                 return recovered(req,answer,code);
             return failure(502,"original_api_reply_unavailable",true,
@@ -458,7 +461,7 @@ public final class AttachmentApiBridge {
         } catch(Exception transport){
             if(!submitted)
                 return failure(503,"original_native_transport_failed",false,"not_submitted");
-            String recovered=OverlayUploadClient.correlatedRecovery(req.requestId,baseline);
+            String recovered=OverlayUploadClient.correlatedRecovery(req.requestId,baseline,binding);
             if(recovered!=null)return recovered(req,recovered,-1);
             return failure(502,"original_native_stream_ended",true,
                 "unverified_no_retry_"+OverlayUploadClient.recoveryStage());

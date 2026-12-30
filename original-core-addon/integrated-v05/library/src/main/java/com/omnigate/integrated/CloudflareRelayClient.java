@@ -33,15 +33,26 @@ public final class CloudflareRelayClient {
     private final StatusListener listener;
     private final ExecutorService requestPool = Executors.newCachedThreadPool();
     // Keep public Relay request concurrency bounded, independent of streams.
-    private final RelayRequestLimiter requestLimit = new RelayRequestLimiter(6);
+    private static final RelayRequestLimiter requestLimit = new RelayRequestLimiter(6);
     // Hold request ids across socket generations until original HTTP work
     // naturally returns. A duplicate public Relay event must not re-POST.
-    private final RelayActiveRequestIds activeIds = new RelayActiveRequestIds();
+    private static final RelayActiveRequestIds sharedIds = new RelayActiveRequestIds();
+    private final RelayActiveRequestIds activeIds = sharedIds;
     private final OkHttpClient client;
 
     private volatile boolean running;
     private final RelayConnectionEpoch epochs = new RelayConnectionEpoch();
-    public boolean isConnected(){return epochs.isConnected();}
+    public boolean isConnected(){return running&&epochs.isConnected()&&configured();}
+    boolean isRunning(){return running&&configured();}
+    private boolean configured(){
+        try{
+            return GatewayApp.tunnelEnabled()&&relayKey!=null&&relayKey.equals(GatewayApp.relayKey())&&
+                publicBase.equals(GatewayApp.effectivePublicUrl())&&wsUrl.equals(GatewayApp.relayWebSocketUrl());
+        }catch(RuntimeException invalid){return false;}
+    }
+    private boolean current(long generation,WebSocket owner){
+        return running&&epochs.isCurrent(generation, owner)&&configured();
+    }
     private volatile WebSocket socket;
     private volatile int reconnectAttempt;
     // This is the transport reconnect ceiling, not a platform-safe RPM.
@@ -78,6 +89,8 @@ public final class CloudflareRelayClient {
                 // Prevent OkHttp from silently making transport retries
                 // outside our explicit, bounded WebSocket reconnect policy.
                 .retryOnConnectionFailure(false)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .writeTimeout(60, TimeUnit.SECONDS)
                 .pingInterval(20, TimeUnit.SECONDS)
@@ -85,7 +98,7 @@ public final class CloudflareRelayClient {
     }
 
     public synchronized void start() {
-        if (running) return;
+        if (running||requestPool.isShutdown()) return;
         UpstreamRiskCircuit.Decision allowed=relayConnectionCircuit.permission(
             System.currentTimeMillis());
         if(!allowed.allowed){
@@ -110,6 +123,10 @@ public final class CloudflareRelayClient {
         client.dispatcher().cancelAll();
     }
 
+    private static boolean transientClose(int code){
+        return code==1001||code==1011||code==1012||code==1013;
+    }
+
     private void connect() {
         if (!running) return;
         UpstreamRiskCircuit.Decision allowed=relayConnectionCircuit.permission(
@@ -119,7 +136,8 @@ public final class CloudflareRelayClient {
             status("Relay 不再自动连接 · "+allowed.code);
             return;
         }
-        if (relayKey == null || relayKey.length() < 24) {
+        if (!configured() || relayKey.length() < 24) {
+            running=false;
             status("需要配置 Relay Key");
             return;
         }
@@ -138,10 +156,13 @@ public final class CloudflareRelayClient {
                 WebSocket created = client.newWebSocket(request, new WebSocketListener() {
                     @Override
                     public void onOpen(WebSocket webSocket, Response response) {
-                        if (!epochs.opened(generation, webSocket)) return;
-                        reconnectAttempt = 0;
-                        status("自有穿透已连接 · 正在验证公网");
-                        probePublicHealth(generation, webSocket);
+                        synchronized(epochs){
+                            if(!epochs.opened(generation, webSocket))return;
+                            // Only explicit start creates a fresh retry budget.
+                            if(!configured()){running=false;webSocket.cancel();return;}
+                            status("自有穿透已连接 · 正在验证公网");
+                            probePublicHealth(generation, webSocket);
+                        }
                     }
 
                     @Override
@@ -158,46 +179,72 @@ public final class CloudflareRelayClient {
 
                     @Override
                     public void onClosing(WebSocket webSocket, int code, String reason) {
-                        if (epochs.isCurrent(generation, webSocket))
-                            status("Relay 正在断开 · " + code);
+                        synchronized(epochs){
+                            if(!epochs.closing(generation,webSocket))return;
+                            if(code==1008){
+                                running=false;
+                                relayConnectionCircuit.observe(403,null,null,null,null,null,System.currentTimeMillis());
+                                status("Relay 策略限制 · 已停止自动重连");
+                            }else if(!transientClose(code)){
+                                running=false;
+                                status("Relay 连接已关闭 · "+code+" · 未自动重连");
+                            }else status("Relay 正在断开 · " + code);
+                            webSocket.close(1000,"closing");
+                        }
                     }
 
                     @Override
                     public void onClosed(WebSocket webSocket, int code, String reason) {
-                        if (!epochs.ended(generation, webSocket)) return;
-                        if (socket == webSocket) socket = null;
-                        if(code==1008){
-                            // RFC 6455 policy violation: do not reconnect
-                            // automatically or try another account/IP.
-                            relayConnectionCircuit.observe(403,null,null,null,
-                                null,null,System.currentTimeMillis());
-                            running=false;
-                            status("Relay 策略限制 · 已停止自动重连");
-                            return;
+                        synchronized(epochs){
+                            if (!epochs.ended(generation, webSocket)) return;
+                            if(!running)return;
+                            if (socket == webSocket) socket = null;
+                            if(code==1008){
+                                // RFC 6455 policy violation: do not reconnect
+                                // automatically or try another account/IP.
+                                relayConnectionCircuit.observe(403,null,null,null,
+                                    null,null,System.currentTimeMillis());
+                                running=false;
+                                status("Relay 策略限制 · 已停止自动重连");
+                                return;
+                            }
+                            if(!transientClose(code)){
+                                running=false;
+                                status("Relay 连接已关闭 · "+code+" · 未自动重连");
+                                return;
+                            }
+                            if (running) scheduleReconnect(generation, "连接关闭 " + code);
                         }
-                        if (running) scheduleReconnect(generation, "连接关闭 " + code);
                     }
 
                     @Override
                     public void onFailure(WebSocket webSocket, Throwable t, Response response) {
-                        if (!epochs.ended(generation, webSocket)) return;
-                        if (socket == webSocket) socket = null;
-                        String detail = t == null ? "unknown" : t.getClass().getSimpleName();
-                        if (response != null) {
-                            detail += " · HTTP " + response.code();
-                            relayConnectionCircuit.observe(response.code(),
-                                response.header("Retry-After"),
-                                response.header("cf-mitigated"),
-                                null,null,null,System.currentTimeMillis());
+                        synchronized(epochs){
+                            if (!epochs.ended(generation, webSocket)) return;
+                            if(!running)return;
+                            if (socket == webSocket) socket = null;
+                            String detail = t == null ? "unknown" : t.getClass().getSimpleName();
+                            if (response != null) {
+                                detail += " · HTTP " + response.code();
+                                relayConnectionCircuit.observe(response.code(),
+                                    response.header("Retry-After"),
+                                    response.header("cf-mitigated"),
+                                    null,null,null,System.currentTimeMillis());
+                            }
+                            UpstreamRiskCircuit.Decision allowed=
+                                relayConnectionCircuit.permission(System.currentTimeMillis());
+                            if(!allowed.allowed){
+                                running=false;
+                                status("Relay 握手已熔断 · "+allowed.code+" · 不再自动重连");
+                                return;
+                            }
+                            if(t instanceof javax.net.ssl.SSLException||response!=null&&response.code()<500){
+                                running=false;
+                                status("Relay 握手未通过，已停止自动重连");
+                                return;
+                            }
+                            if (running) scheduleReconnect(generation, detail);
                         }
-                        UpstreamRiskCircuit.Decision allowed=
-                            relayConnectionCircuit.permission(System.currentTimeMillis());
-                        if(!allowed.allowed){
-                            running=false;
-                            status("Relay 握手已熔断 · "+allowed.code+" · 不再自动重连");
-                            return;
-                        }
-                        if (running) scheduleReconnect(generation, detail);
                     }
                 });
                 if (!epochs.attach(generation, created)) {
@@ -206,8 +253,10 @@ public final class CloudflareRelayClient {
                 }
                 socket = created;
             } catch (Throwable failure) {
-                if (epochs.failedBeforeAttach(generation))
-                    scheduleReconnect(generation, "连接初始化失败");
+                if (epochs.failedBeforeAttach(generation)){
+                    running=false;
+                    status("Relay 连接初始化失败，请核对地址和配对配置");
+                }
             }
         }
     }
@@ -236,7 +285,9 @@ public final class CloudflareRelayClient {
                 return;
             }
             // A stale timeout or a deliberate stop can never open another socket.
-            if (epochs.claimReconnect(generation)) connect();
+            synchronized(epochs){
+                if (epochs.claimReconnect(generation)) connect();
+            }
         }, "omnigate-relay-reconnect").start();
     }
 
@@ -248,6 +299,7 @@ public final class CloudflareRelayClient {
                         publicBase + "/__relay_health").openConnection();
                 conn.setConnectTimeout(10_000);
                 conn.setReadTimeout(10_000);
+                conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 if (conn.getResponseCode() != 200) {
                     statusIfCurrent(generation, owner, "Relay 已连，但公网探针失败 · HTTP " + conn.getResponseCode());
@@ -275,14 +327,16 @@ public final class CloudflareRelayClient {
     }
 
     private void statusIfCurrent(long generation, WebSocket owner, String value) {
-        if (epochs.isCurrent(generation, owner)) status(value);
+        synchronized(epochs){
+            if(current(generation,owner))status(value);
+        }
     }
 
     private void handleMessage(String text, long generation, WebSocket owner) {
         try {
             JSONObject msg = new JSONObject(text);
             if (!"req".equals(msg.optString("type"))) return;
-            if (!epochs.isCurrent(generation, owner)) return;
+            if (!current(generation,owner)||!(msg.opt("id") instanceof String))return;
             String requestId=msg.optString("id", "");
             if(requestId.isEmpty())return;
             if(!activeIds.reserve(requestId)){
@@ -301,7 +355,7 @@ public final class CloudflareRelayClient {
             try {
                 requestPool.execute(() -> {
                     try {
-                        if(epochs.isCurrent(generation, owner))
+                        if(current(generation,owner))
                             handleRequest(msg, generation, owner);
                     } finally {
                         requestLimit.leave();
@@ -330,7 +384,9 @@ public final class CloudflareRelayClient {
         try {
             String method = msg.optString("method", "GET");
             String path = msg.optString("path", "/");
-            if (!path.startsWith("/")) path = "/" + path;
+            if(!path.startsWith("/")||path.startsWith("//")||
+                !("GET".equals(method)||"POST".equals(method))||!current(generation,owner))
+                throw new java.io.IOException("relay_route_unavailable");
 
             conn = (HttpURLConnection) new URL(
                     "http://127.0.0.1:" + localPort + path).openConnection();
@@ -346,8 +402,10 @@ public final class CloudflareRelayClient {
                 Iterator<String> keys = headers.keys();
                 while (keys.hasNext()) {
                     String key = keys.next();
-                    String lower = key.toLowerCase();
-                    if ("host".equals(lower)
+                    String lower = key.toLowerCase(java.util.Locale.ROOT);
+                    if ("transfer-encoding".equals(lower)||"proxy-authorization".equals(lower)
+                            ||"x-omnigate-local-request".equals(lower)||"cookie2".equals(lower)
+                            ||"cookie".equals(lower)||"host".equals(lower)
                             || "content-length".equals(lower)
                             || "connection".equals(lower)
                             || "x-omnigate-public-relay".equals(lower)
@@ -363,21 +421,23 @@ public final class CloudflareRelayClient {
             conn.setRequestProperty("X-OmniGate-Instance-Key",GatewayApp.localApiKey());
 
             String body = msg.optString("body", "");
-            if (!body.isEmpty()
-                    && ("POST".equals(method)
-                    || "PUT".equals(method)
-                    || "PATCH".equals(method))) {
+            if("POST".equals(method)){
+                if(body.isEmpty())throw new java.io.IOException("missing_request_body");
                 conn.setDoOutput(true);
                 byte[] bytes = Base64.decode(body, Base64.DEFAULT);
                 // Stream one body on the already admitted local request.
                 // Do not let an implicit buffered POST replay the model turn.
                 conn.setFixedLengthStreamingMode(bytes.length);
+                if(!current(generation,owner))return;
                 try(java.io.OutputStream out=conn.getOutputStream()){
+                    if(!current(generation,owner))return;
+                    activeIds.submitted(id);
                     out.write(bytes);
                     out.flush();
                 }
             }
 
+            if(!current(generation,owner)&&!"POST".equals(method))return;
             int code = conn.getResponseCode();
             JSONObject responseHeaders = new JSONObject();
             for (Map.Entry<String, java.util.List<String>> entry
@@ -386,8 +446,8 @@ public final class CloudflareRelayClient {
                 if (key == null || entry.getValue() == null || entry.getValue().isEmpty()) {
                     continue;
                 }
-                String lower = key.toLowerCase();
-                if ("content-length".equals(lower)
+                String lower = key.toLowerCase(java.util.Locale.ROOT);
+                if (MainAccountRoutePolicy.privateHeader(lower)||"content-length".equals(lower)
                         || "connection".equals(lower)
                         || "transfer-encoding".equals(lower)) {
                     continue;
@@ -519,8 +579,10 @@ public final class CloudflareRelayClient {
     private boolean send(JSONObject json, long generation, WebSocket owner) {
         // true means locally enqueued, not remotely delivered. Fail closed
         // if old socket is stale, or if OkHttp rejects this outgoing frame.
-        if(!epochs.isCurrent(generation,owner))return false;
-        return owner.send(json.toString());
+        synchronized(epochs){
+            if(!current(generation,owner))return false;
+            return owner.send(json.toString());
+        }
     }
 
     private static String readSmall(InputStream in) throws Exception {

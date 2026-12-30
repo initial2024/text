@@ -69,8 +69,9 @@ final class AccountQuickSettings {
                 }catch(RuntimeException invalid){
                     feedback(a,"无法核对空间，请重新打开设置");return;
                 }
-                if(which==0)edit(a,provider,slot);
-                if(which==1)quota(a,provider,slot);
+                java.util.function.BooleanSupplier current=AccountInput.slotOwner(a,provider,slot);
+                if(which==0)edit(a,provider,slot,current);
+                if(which==1)quota(a,provider,slot,current);
                 if(which==2){
                     try{
                         AccountMetadataStore.setQuotaMark(a,provider,slot,"",-1,
@@ -184,21 +185,21 @@ final class AccountQuickSettings {
         return content;
     }
     private static EditText field(Activity a,LinearLayout content,
-            String hint,String value,boolean single){
-        EditText e=new EditText(a);
+            java.util.function.BooleanSupplier current,String hint,String value,boolean single){
+        EditText e=new AccountInput(a,current);
         e.setSingleLine(single);
         e.setTextSize(15);e.setTextColor(0xFF222222);
         e.setHint(hint);e.setText(value);
         content.addView(e,new LinearLayout.LayoutParams(-1,-2));
         return e;
     }
-    private static void edit(Activity a,String provider,int slot){
+    private static void edit(Activity a,String provider,int slot,java.util.function.BooleanSupplier current){
         LinearLayout layout=form(a);
-        EditText name=field(a,layout,"账号名称 · 最多28字",
+        EditText name=field(a,layout,current,"账号名称 · 最多28字",
             AccountMetadataStore.name(a,provider,slot),true);
-        EditText tags=field(a,layout,"账号标签 · 主力、备用（最多4个）",
+        EditText tags=field(a,layout,current,"账号标签 · 主力、备用（最多4个）",
             AccountMetadataStore.accountTags(a,provider,slot),true);
-        EditText note=field(a,layout,"备注 · 最多140字",
+        EditText note=field(a,layout,current,"备注 · 最多140字",
             AccountMetadataStore.note(a,provider,slot),false);
         TextView noteText=new TextView(a);
         noteText.setText("这些是永久账号信息，与额度状态独立。");
@@ -212,6 +213,7 @@ final class AccountQuickSettings {
         dialog.setOnShowListener(ignored->dialog
             .getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 try{
+                    if(!current.getAsBoolean()){dialog.dismiss();feedback(a,"空间已变化，未保存");return;}
                     AccountMetadataStore.setAccountInfo(a,provider,slot,
                         name.getText().toString(),note.getText().toString(),
                         tags.getText().toString());
@@ -222,7 +224,7 @@ final class AccountQuickSettings {
             }));
         dialog.show();
     }
-    private static void quota(Activity a,String provider,int slot){
+    private static void quota(Activity a,String provider,int slot,java.util.function.BooleanSupplier current){
         AccountMetadataStore.QuotaPreset[] presets=AccountMetadataStore.quotaPresets(a);
         String[] choices=new String[presets.length+2];
         for(int i=0;i<presets.length;i++)choices[i]=presets[i].title();
@@ -234,13 +236,14 @@ final class AccountQuickSettings {
             .setTitle("手动额度记录 · "+AccountMetadataStore.name(a,provider,slot))
             .setItems(choices,(d,which)->{
                 try{
+                    if(!current.getAsBoolean()){feedback(a,"空间已变化，未保存");return;}
                     if(which<presets.length){
                         AccountMetadataStore.QuotaPreset preset=presets[which];
                         AccountMetadataStore.setQuotaMark(a,provider,slot,
                             preset.label,preset.hours,System.currentTimeMillis());
                         feedback(a,"已设置："+preset.title());
                     }else if(which==presets.length){
-                        customQuota(a,provider,slot);
+                        customQuota(a,provider,slot,current);
                     }else{
                         AccountMetadataStore.setQuotaMark(a,provider,slot,
                             "",-1,System.currentTimeMillis());
@@ -249,13 +252,13 @@ final class AccountQuickSettings {
                 }catch(RuntimeException ex){feedback(a,"额度记录保存失败");}
             }).setNegativeButton("取消",null).show();
     }
-    private static void customQuota(Activity a,String provider,int slot){
+    private static void customQuota(Activity a,String provider,int slot,java.util.function.BooleanSupplier current){
         LinearLayout layout=form(a);
         String prev=AccountMetadataStore.quotaLabel(a,provider,slot,
             System.currentTimeMillis());
-        EditText label=field(a,layout,"额度状态名称 · 最多24字",
+        EditText label=field(a,layout,current,"额度状态名称 · 最多24字",
             prev.isEmpty()?"额度已无":prev,true);
-        EditText hours=field(a,layout,"恢复小时数（1–72）","5",true);
+        EditText hours=field(a,layout,current,"恢复小时数（1–72）","5",true);
         hours.setInputType(InputType.TYPE_CLASS_NUMBER);
         CheckBox indefinite=new CheckBox(a);
         indefinite.setText("保持标记，直到手动解除");
@@ -274,6 +277,7 @@ final class AccountQuickSettings {
         dialog.setOnShowListener(x->dialog
             .getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 try{
+                    if(!current.getAsBoolean()){dialog.dismiss();feedback(a,"空间已变化，未保存");return;}
                     int duration=indefinite.isChecked()?0:
                         Integer.parseInt(hours.getText().toString().trim());
                     if(duration<0||duration>72||

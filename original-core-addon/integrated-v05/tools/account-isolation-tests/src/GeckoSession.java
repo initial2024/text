@@ -13,7 +13,7 @@ public final class GeckoSession {
  public interface ContentDelegate { void onExternalResponse(Object s,Object r); }
  public interface PromptDelegate {
   class FilePrompt {
-   public static final class Type { public static final int MULTIPLE=1,FOLDER=2; }
+   public static final class Type { public static final int SINGLE=0,MULTIPLE=1,FOLDER=2; }
    public int type=1;
    public String[] mimeTypes={"text/plain"};
    public String dismiss(){return "dismissed";}

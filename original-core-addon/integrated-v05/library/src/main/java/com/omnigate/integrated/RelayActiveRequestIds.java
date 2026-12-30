@@ -8,14 +8,27 @@ import java.util.HashSet;
  */
 final class RelayActiveRequestIds {
     private final HashSet<String> active=new HashSet<>();
+    // Keep a short, bounded tombstone once delivery becomes uncertain.
+    // No payloads or response data, and no automatic resubmission.
+    private final java.util.LinkedHashMap<String,Long> recent=new java.util.LinkedHashMap<>();
+    private static final long HOLD_NANOS=120_000_000_000L;
+    synchronized void submitted(String id) {
+        if(!active.contains(id))throw new IllegalStateException("relay_id_not_reserved");
+        recent.put(id,System.nanoTime());
+        if(recent.size()>512)recent.remove(recent.keySet().iterator().next());
+    }
     synchronized boolean reserve(String id) {
-        if(id==null||id.isEmpty()||id.length()>256)return false;
+        if(id==null||id.trim().isEmpty()||id.length()>256)return false;
+        if(active.contains(id))return false;
+        Long prior=recent.get(id);
+        if(prior!=null&&System.nanoTime()-prior<HOLD_NANOS)return false;
+        recent.remove(id);
         // A bounded set: the separate RelayRequestLimiter caps active
         // native requests at six; this guard prevents same-id replays.
         return active.add(id);
     }
     synchronized void release(String id) {
-        if(id!=null)active.remove(id);
+        if(id!=null&&active.remove(id)&&recent.containsKey(id))recent.put(id,System.nanoTime());
     }
     synchronized int count(){return active.size();}
 }

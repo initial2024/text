@@ -117,6 +117,9 @@ public final class CompatSettingsActivity extends Activity {
     private EditText upstreamKey, publicKey, relayKey, relayBaseUrl, prompt;
     private Spinner models;
     private TextView localBadge, upstreamBadge, upstreamGuide;
+    private MainAccountRequestGuard.Ticket pendingPicker;
+    private volatile MainAccountRequestGuard.Ticket selectedOwner;
+    private boolean attachmentSending;
     private Uri selectedUri;
     private String selectedName;
     private String selectedMime;
@@ -210,7 +213,7 @@ public final class CompatSettingsActivity extends Activity {
 
     private EditText field(LinearLayout parent, String label, String value, boolean secret) {
         margin(parent, text(label, 12, 0xFF3A405A, true), 4);
-        EditText e = new EditText(this);
+        EditText e = new AccountInput(this,()->!isFinishing()&&!isDestroyed());
         e.setSingleLine(true);
         e.setTextSize(14);
         e.setTextColor(0xFF252A41);
@@ -252,7 +255,7 @@ public final class CompatSettingsActivity extends Activity {
             ClipboardManager cb=(ClipboardManager)
                 getSystemService(Context.CLIPBOARD_SERVICE);
             if(cb==null){toast("无法访问系统剪贴板");return;}
-            cb.setPrimaryClip(ClipData.newPlainText(
+            cb.setPrimaryClip(AccountInput.sensitiveClip(
                 "OmniGate 已保存密钥",saved));
             toast("已复制已保存的 Key；剪贴板属于敏感数据，请及时清理");
         });
@@ -694,7 +697,7 @@ public final class CompatSettingsActivity extends Activity {
         copy.setOnClickListener(v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("OmniGate API", LOCAL_URL));
+                cm.setPrimaryClip(AccountInput.sensitiveClip("OmniGate API", LOCAL_URL));
                 toast("地址已复制");
             }
         });
@@ -707,7 +710,7 @@ public final class CompatSettingsActivity extends Activity {
         Button copyPublicAddress=button(api,"复制公网 Base URL",false);
         copyPublicAddress.setOnClickListener(v->{
             ClipboardManager cb=(ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
-            if(cb!=null){cb.setPrimaryClip(ClipData.newPlainText("OmniGate 公网 Base URL",
+            if(cb!=null){cb.setPrimaryClip(AccountInput.sensitiveClip("OmniGate 公网 Base URL",
                 GatewayApp.effectivePublicUrl()+"/v1"));toast("公网地址已复制");}
         });
         Button copyLocalKey=button(api,"复制当前安装的本地 8787 Key",false);
@@ -721,7 +724,7 @@ public final class CompatSettingsActivity extends Activity {
                 try{
                     ClipboardManager cb=(ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
                     if(cb!=null){
-                        cb.setPrimaryClip(ClipData.newPlainText(
+                        cb.setPrimaryClip(AccountInput.sensitiveClip(
                             "OmniGate 本安装 Local Key",GatewayApp.localApiKey()));
                         toast("当前安装的 Local Key 已复制");
                     }
@@ -737,7 +740,7 @@ public final class CompatSettingsActivity extends Activity {
             .setNegativeButton("取消",null)
             .setPositiveButton("复制",(d,w)->{
                 ClipboardManager cb=(ClipboardManager)getSystemService(Context.CLIPBOARD_SERVICE);
-                if(cb!=null){cb.setPrimaryClip(ClipData.newPlainText(
+                if(cb!=null){cb.setPrimaryClip(AccountInput.sensitiveClip(
                     "OmniGate 公网 API Key",GatewayApp.apiKey()));toast("公网 Key 已复制");}
             }).show());
         margin(api, text("目标模型", 12, 0xFF3A405A, true), 6);
@@ -870,7 +873,7 @@ public final class CompatSettingsActivity extends Activity {
         copyPublic.setOnClickListener(v -> {
             ClipboardManager cb=(ClipboardManager)getSystemService(
                 Context.CLIPBOARD_SERVICE);
-            if(cb!=null)cb.setPrimaryClip(ClipData.newPlainText(
+            if(cb!=null)cb.setPrimaryClip(AccountInput.sensitiveClip(
                 "OmniGate HTTPS API",GatewayApp.effectivePublicUrl()+"/v1"));
         });
         publicStatus=text(
@@ -941,6 +944,8 @@ public final class CompatSettingsActivity extends Activity {
 
     @Override protected void onDestroy(){
         pendingVaultAuthentication=null;
+        pendingPicker=null;
+        selectedOwner=null;
         if(timezoneAddonMode){
             if(foxAddonMode)FoxyProxyDiagnostics.tabActive(timezoneAddonSession,false);
             if(timezoneAddonChoiceDialog!=null)
@@ -970,6 +975,7 @@ public final class CompatSettingsActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if(passwordMode)return;
+        if(selectedOwner!=null&&!selectedOwner.current())discardSelection();
         OmniGateBrowserLanguage.syncIfExisting(this);
         if (localBadge != null && upstreamBadge != null) updateState();
         refreshRelayStatus();
@@ -1127,10 +1133,9 @@ public final class CompatSettingsActivity extends Activity {
             String previousRelayKey=GatewayApp.relayKey();
             String previousRelayUrl=GatewayApp.relayBaseUrl();
             String base=GatewayApp.normalizeRelayBase(relayBaseUrl.getText().toString());
-            GatewayApp.setRelayBaseUrl(base);
+            GatewayApp.saveRelayPair(base,relay);
             GatewayApp.setUpstreamApiKey(upstream);
             GatewayApp.setApiKey(publicApi);
-            GatewayApp.setRelayKey(relay);
             if(GatewayApp.tunnelEnabled() &&
                 (!previousRelayKey.equals(GatewayApp.relayKey()) ||
                 !previousRelayUrl.equals(GatewayApp.relayBaseUrl()))) {
@@ -1144,7 +1149,19 @@ public final class CompatSettingsActivity extends Activity {
         }
     }
 
+    private void discardSelection(){
+        selectedOwner=null;
+        selectedUri=null;
+        selectedName=selectedMime=null;
+        uploadState.setText("会话已变化，请重新选择附件");
+        replyState.setText("");
+    }
+
     private void openPicker() {
+        if(pendingPicker!=null||attachmentSending){toast("正在处理上一次附件操作");return;}
+        var binding=MainAccountRequestGuard.bind(ProviderRiskScopes.fromModel(OriginalCoreBridge.activeProviderModel()));
+        if(binding==null){uploadState.setText("请先确认原版会话，再选择附件");return;}
+        pendingPicker=new MainAccountRequestGuard.Ticket(binding);
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.setType("*/*");
@@ -1152,6 +1169,7 @@ public final class CompatSettingsActivity extends Activity {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivityForResult(intent, PICK_DOCUMENT);
         } catch (RuntimeException e) {
+            pendingPicker=null;
             uploadState.setText("文件选择器失败：" + e.getClass().getSimpleName());
         }
     }
@@ -1163,16 +1181,23 @@ public final class CompatSettingsActivity extends Activity {
             if(passwordMode&&resultCode==RESULT_OK&&action!=null&&!isFinishing()&&!isDestroyed())action.run();
             return;
         }
-        if(passwordMode||requestCode != PICK_DOCUMENT) return;
+        if(passwordMode||requestCode != PICK_DOCUMENT||isFinishing()||isDestroyed())return;
+        var owner=pendingPicker;
+        pendingPicker=null;
+        if(owner==null)return;
+        discardSelection();
+        if(!owner.current())return;
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             uploadState.setText("已取消文件选择");
             return;
         }
-        selectedUri = data.getData();
-        selectedMime = getContentResolver().getType(selectedUri);
+        Uri chosen=data.getData();
+        if(!"content".equals(chosen.getScheme())){uploadState.setText("文件来源无效");return;}
+        try{selectedMime=getContentResolver().getType(chosen);}
+        catch(RuntimeException denied){uploadState.setText("无法读取文件类型");return;}
         if (selectedMime == null) selectedMime = "application/octet-stream";
         selectedName = "attachment";
-        try (Cursor cursor = getContentResolver().query(selectedUri,
+        try (Cursor cursor = getContentResolver().query(chosen,
             new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
             null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
@@ -1188,10 +1213,14 @@ public final class CompatSettingsActivity extends Activity {
             }
         } catch (Exception ignored) {
         }
+        if(!owner.current())return;
+        selectedOwner=owner;
+        selectedUri=chosen;
         uploadState.setText("已选：" + selectedName + " · " + selectedMime);
     }
 
     private void sendAttachment() {
+        if(attachmentSending||pendingPicker!=null){toast("已有附件操作，未重复提交");return;}
         if (selectedUri == null) {
             uploadState.setText("请先选择图片或文件");
             return;
@@ -1225,6 +1254,10 @@ public final class CompatSettingsActivity extends Activity {
                 + "。请先切换原网页提供商或调整模型选项。未提交附件。");
             return;
         }
+        var binding=MainAccountRequestGuard.bind(ProviderRiskScopes.fromModel(active));
+        var owner=selectedOwner;
+        if(owner==null||!owner.matches(binding)){discardSelection();return;}
+        attachmentSending=true;
         Uri uri = selectedUri;
         String name = selectedName;
         String mime = selectedMime;
@@ -1235,7 +1268,8 @@ public final class CompatSettingsActivity extends Activity {
         new Thread(() -> {
             HttpURLConnection c = null;
             String result;
-            try {
+            try(var handoff=new MainAccountRequestGuard.Handoff(binding)) {
+                binding.requireCurrent();
                 ByteArrayOutputStream file = new ByteArrayOutputStream();
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
                     if (in == null) throw new java.io.IOException("无法读取附件");
@@ -1271,11 +1305,19 @@ public final class CompatSettingsActivity extends Activity {
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(0);
                 c.setRequestMethod("POST");
+                c.setInstanceFollowRedirects(false);
+                c.setRequestProperty(MainAccountRequestGuard.Handoff.HEADER,handoff.token);
                 c.setRequestProperty("Authorization", GatewayApp.localApiHeader());
                 c.setRequestProperty("Content-Type", "application/json");
                 c.setDoOutput(true);
                 c.setFixedLengthStreamingMode(body.length);
-                try (OutputStream output = c.getOutputStream()) { output.write(body); }
+                binding.requireCurrent();
+                if(selectedOwner!=owner)throw new java.io.IOException("attachment_owner_lost");
+                try (OutputStream output = c.getOutputStream()) {
+                    binding.requireCurrent();
+                    if(selectedOwner!=owner)throw new java.io.IOException("attachment_owner_lost");
+                    output.write(body);
+                }
                 int code = c.getResponseCode();
                 InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
                 ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -1287,14 +1329,16 @@ public final class CompatSettingsActivity extends Activity {
                 result = "HTTP " + code + " · " + b.toString("UTF-8")
                     + "\n仅有 HTTP 响应不等于附件已被网站上传。";
             } catch (Exception ex) {
-                result = "发送失败：" + ex.getClass().getSimpleName()
-                    + (ex.getMessage() == null ? "" : " · " + ex.getMessage());
+                result = "发送未确认，未自动重试：" + ex.getClass().getSimpleName();
             } finally {
                 if (c != null) c.disconnect();
             }
             String captured = result;
             main.post(() -> {
-                if (!isDestroyed()) replyState.setText(captured);
+                attachmentSending=false;
+                if(isDestroyed()||isFinishing()||owner!=selectedOwner)return;
+                if(!owner.current()){discardSelection();return;}
+                replyState.setText(captured);
             });
         }, "omnigate-attachment").start();
     }

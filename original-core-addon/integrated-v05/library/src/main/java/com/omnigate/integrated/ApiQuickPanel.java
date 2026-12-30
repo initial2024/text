@@ -99,6 +99,11 @@ public final class ApiQuickPanel {
         Button textSend;
         EditText prompt;
         EditText textPrompt;
+        MainAccountRequestGuard.Ticket editor;
+        boolean editorCurrent(){
+            return !activity.isFinishing()&&!activity.isDestroyed()&&frame.isAttachedToWindow()&&
+                editor!=null&&editor.current();
+        }
         int lastRevision=-1;
         int lastTextRevision=-1;
         int lastGuestDiagRevision=-1;
@@ -109,9 +114,11 @@ public final class ApiQuickPanel {
         final Runnable refresh=new Runnable() {
             @Override public void run(){
                 if(!attached)return;
+                if((textPrompt!=null||prompt!=null)&&
+                    (editor==null?MainAccountRequestGuard.selected()!=null:!editor.current()))render();
                 if(status!=null&&selectedTab==2) {
                     int revision=OverlayAttachmentDraft.revision();
-                    if(revision!=lastRevision){
+                    if(revision!=lastRevision||!status.getText().toString().equals(OverlayAttachmentDraft.status())){
                         lastRevision=revision;
                         status.setText(OverlayAttachmentDraft.status());
                         if(attachmentReplyInfo!=null)
@@ -120,7 +127,7 @@ public final class ApiQuickPanel {
                 }
                 if(textStatus!=null&&selectedTab==0) {
                     int revision=OverlayTextClient.revision();
-                    if(revision!=lastTextRevision){
+                    if(revision!=lastTextRevision||(textAnswer!=null&&textAnswer.length()>0&&OverlayTextClient.response().isEmpty())){
                         lastTextRevision=revision;
                         textStatus.setText(OverlayTextClient.status());
                         if(textAnswer!=null)
@@ -308,7 +315,8 @@ public final class ApiQuickPanel {
             if(!attached)return;
             int lastX=params.leftMargin,lastY=params.topMargin;
             if(textPrompt!=null && selectedTab==0)
-                OverlayTextClient.setDraft(textPrompt.getText().toString());
+                OverlayTextClient.setDraft(textPrompt.getText().toString(),editor);
+            editor=null;
             shell.removeAllViews();body=null;innerScroll=null;
             status=null;attachmentReplyInfo=null;prompt=null;
             textStatus=null;textAnswer=null;textPrompt=null;textSend=null;
@@ -356,12 +364,12 @@ public final class ApiQuickPanel {
                 chat.setOnClickListener(v->{selectedTab=0;render();});
                 api.setOnClickListener(v->{
                     if(textPrompt!=null)
-                        OverlayTextClient.setDraft(textPrompt.getText().toString());
+                        OverlayTextClient.setDraft(textPrompt.getText().toString(),editor);
                     selectedTab=1;render();
                 });
                 attach.setOnClickListener(v->{
                     if(textPrompt!=null)
-                        OverlayTextClient.setDraft(textPrompt.getText().toString());
+                        OverlayTextClient.setDraft(textPrompt.getText().toString(),editor);
                     selectedTab=2;render();
                 });
                 innerScroll=new ScrollView(activity);
@@ -416,13 +424,16 @@ public final class ApiQuickPanel {
             textStatus.setMaxLines(3);
             add(body,textStatus,7);
 
-            textPrompt=new EditText(activity);
+            var binding=MainAccountRequestGuard.selected();
+            editor=binding==null?null:new MainAccountRequestGuard.Ticket(binding);
+            var textEditor=editor;
+            textPrompt=new AccountInput(activity,()->textEditor==editor&&editorCurrent());
             textPrompt.setTextSize(12);
             textPrompt.setTextColor(0xFF232953);
             textPrompt.setHint("输入一句普通文字，先验收文本接口…");
             textPrompt.setSingleLine(false);
             textPrompt.setMaxLines(3);
-            textPrompt.setText(OverlayTextClient.draft());
+            textPrompt.setText(OverlayTextClient.draft(binding));
             textPrompt.setPadding(dp(activity,8),dp(activity,7),
                 dp(activity,8),dp(activity,7));
             textPrompt.setBackground(bg(0xFFF0F3FB,dp(activity,9),0xFFDDE3F3));
@@ -437,7 +448,7 @@ public final class ApiQuickPanel {
             send.setEnabled(!OverlayTextClient.isSending());
             send.setOnClickListener(v->{
                 String input=textPrompt.getText().toString();
-                String result=OverlayTextClient.send(input);
+                String result=OverlayTextClient.send(input,textEditor);
                 textStatus.setText(result);
                 send.setEnabled(false);
                 if(!OverlayTextClient.isSending())send.setEnabled(true);
@@ -458,7 +469,7 @@ public final class ApiQuickPanel {
                 if(reply.isEmpty())return;
                 ClipboardManager cb=(ClipboardManager)activity
                     .getSystemService(Context.CLIPBOARD_SERVICE);
-                if(cb!=null)cb.setPrimaryClip(ClipData.newPlainText("OmniGate 文本回复",reply));
+                if(cb!=null)cb.setPrimaryClip(AccountInput.sensitiveClip("OmniGate 文本回复",reply));
             });
             Button diagnose=button("诊断原网页桥 / 游客输入状态",false);
             add(body,diagnose,6);
@@ -606,7 +617,7 @@ public final class ApiQuickPanel {
             });
             copy.setOnClickListener(v->{
                 ClipboardManager cb=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                if(cb!=null)cb.setPrimaryClip(ClipData.newPlainText("OmniGate 客户端本地地址",
+                if(cb!=null)cb.setPrimaryClip(AccountInput.sensitiveClip("OmniGate 客户端本地地址",
                     "http://127.0.0.1:8787/v1"));
             });
             TextView clientInfo=text("Minis/DSH 统一推荐：本机 127.0.0.1:8787/v1，"+
@@ -621,7 +632,7 @@ public final class ApiQuickPanel {
             addHalf(credentials,copyPublic);addHalf(credentials,copyClientKey);
             copyPublic.setOnClickListener(v->{
                 ClipboardManager cb=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                if(cb!=null)cb.setPrimaryClip(ClipData.newPlainText("OmniGate 公网地址",
+                if(cb!=null)cb.setPrimaryClip(AccountInput.sensitiveClip("OmniGate 公网地址",
                     GatewayApp.effectivePublicUrl()+"/v1"));
             });
             copyClientKey.setOnClickListener(v->new android.app.AlertDialog.Builder(activity)
@@ -637,7 +648,7 @@ public final class ApiQuickPanel {
                             try{
                                 String key=which==0?GatewayApp.localApiKey():GatewayApp.apiKey();
                                 ClipboardManager cb=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                                if(cb!=null)cb.setPrimaryClip(ClipData.newPlainText(
+                                if(cb!=null)cb.setPrimaryClip(AccountInput.sensitiveClip(
                                     which==0?"OmniGate Local Key":"OmniGate 公网 API Key",key));
                             }catch(RuntimeException unavailable){
                                 android.widget.Toast.makeText(activity,
@@ -651,6 +662,7 @@ public final class ApiQuickPanel {
             add(body,note,7);
         }
         String attachmentReplySummary(){
+            if(OverlayAttachmentDraft.reply().isEmpty())return "本次附件暂无可复制回复";
             int current=OverlayAttachmentDraft.replyStoredChars();
             int source=OverlayAttachmentDraft.replySourceChars();
             if(source<=0)return "本次附件暂无可复制回复";
@@ -666,7 +678,7 @@ public final class ApiQuickPanel {
             ClipboardManager cb=(ClipboardManager)activity
                 .getSystemService(Context.CLIPBOARD_SERVICE);
             if(cb!=null) {
-                cb.setPrimaryClip(ClipData.newPlainText("OmniGate 附件回复",answer));
+                cb.setPrimaryClip(AccountInput.sensitiveClip("OmniGate 附件回复",answer));
                 OverlayAttachmentDraft.report("已复制附件回复 "+
                     answer.length()+" 字符"+
                     (OverlayAttachmentDraft.replyTruncated()?"，注意原文已截断":"，无内部复制截断"));
@@ -683,18 +695,28 @@ public final class ApiQuickPanel {
             Button choose=button("选图片 / 文件",false),clear=button("清除",false);
             addHalf(row,choose);addHalf(row,clear);
             choose.setOnClickListener(v->{
-                if(prompt!=null)OverlayAttachmentDraft.setPrompt(prompt.getText().toString());
-                try {activity.startActivity(new Intent(activity,OverlayDocumentPickerActivity.class));}
-                catch(RuntimeException ex){OverlayAttachmentDraft.report(
+                if(prompt!=null)OverlayAttachmentDraft.setPrompt(prompt.getText().toString(),editor);
+                var binding=MainAccountRequestGuard.bind(ProviderRiskScopes.fromModel(OriginalCoreBridge.activeProviderModel()));
+                if(editor==null||!editor.matches(binding)){OverlayAttachmentDraft.report("请先确认当前原版会话，再选择文件");return;}
+                String token=OverlayAttachmentDraft.beginPick(binding);
+                try {
+                    Intent picker=new Intent(activity,OverlayDocumentPickerActivity.class);
+                    picker.putExtra(OverlayDocumentPickerActivity.TOKEN,token);
+                    activity.startActivity(picker);
+                }
+                catch(RuntimeException ex){OverlayAttachmentDraft.cancelPick(token,
                     "文件选择器打开失败："+ex.getClass().getSimpleName());}
             });
             clear.setOnClickListener(v->{OverlayAttachmentDraft.clear();render();});
-            prompt=new EditText(activity);
+            var current=MainAccountRequestGuard.selected();
+            editor=current==null?null:new MainAccountRequestGuard.Ticket(current);
+            var fileEditor=editor;
+            prompt=new AccountInput(activity,()->fileEditor==editor&&editorCurrent());
             prompt.setSingleLine(false);prompt.setMaxLines(2);
             prompt.setTextSize(12);
             prompt.setTextColor(0xFF232953);
             prompt.setHint("要向 AI 问什么？");
-            prompt.setText(OverlayAttachmentDraft.prompt());
+            prompt.setText(OverlayAttachmentDraft.prompt(current));
             prompt.setPadding(dp(activity,7),dp(activity,3),dp(activity,7),dp(activity,3));
             prompt.setBackground(bg(0xFFF0F3FB,dp(activity,9),0xFFDDE3F3));
             LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-1,dp(activity,43));
@@ -705,12 +727,12 @@ public final class ApiQuickPanel {
             send.setEnabled(OverlayTextClient.lastSuccess() &&
                 OverlayTextClient.lastModel().equals(OriginalCoreBridge.activeProviderModel()));
             send.setOnClickListener(v->{
-                if(!OverlayTextClient.lastSuccess() ||
+                if(fileEditor!=editor||!editorCurrent()||!OverlayTextClient.lastSuccess() ||
                     !OverlayTextClient.lastModel().equals(OriginalCoreBridge.activeProviderModel())){
                     OverlayAttachmentDraft.report("请先在当前模型的「文本」页完成真实回复测试，再验收附件。");
                     render();return;
                 }
-                OverlayAttachmentDraft.setPrompt(prompt.getText().toString());
+                OverlayAttachmentDraft.setPrompt(prompt.getText().toString(),editor);
                 String result=OverlayUploadClient.start();
                 OverlayAttachmentDraft.report(result);
                 render();
@@ -739,7 +761,9 @@ public final class ApiQuickPanel {
                     .setTitle("附件回复 · "+attachmentReplySummary())
                     .setMessage(answer)
                     .setNegativeButton("关闭",null)
-                    .setPositiveButton("复制", (dialog,which)->copyAttachmentReply())
+                    .setPositiveButton("复制", (dialog,which)->{
+                        if(answer.equals(OverlayAttachmentDraft.reply()))copyAttachmentReply();
+                    })
                     .show();
             });
         }

@@ -25,6 +25,10 @@
 - 密码选择器绑定打开时的空间。网页填充和页内下载管理核对 Gecko 实际编号及普通模式。全屏和悬浮窗移动同一会话，模式不明时停止。接管失败时尝试恢复原窗口，不能改用另一个账号继续。
 - 文件选择请求只能完成一次。应用拒绝其他账号目录、跨批次、重复路径、符号链接和过期确认。下载在确认、传输过程中和最终改名时检查归属。状态只表示本机交付结果，不能证明远端已接收，也不能撤回已交付的文件。
 
+### R5 会话归属与网络恢复
+
+[查看基线核查、各项隔离边界、异常处理和离线复测步骤](OMNIPAWS_R5_ACCOUNT_ISOLATION.md)。
+
 ### 设计核对与复测
 
 采用 [Firefox Multi-Account Containers 的身份存储](https://github.com/mozilla/multi-account-containers/blob/a77ca17f7825fac919f36d9753007817de782bf1/src/js/background/identityState.js) 所体现的稳定身份原则。以 [GeckoView StorageController](https://mozilla.github.io/geckoview/javadoc/mozilla-central/org/mozilla/geckoview/StorageController.html) 核对按上下文清理的边界。参考 [LiteLoaderCC 状态保存](https://github.com/LiteLoaderCC/LiteloaderCC/blob/f086fe97f897f8316671e33166773b06748839c5/loader/plugin-host/state-store.cjs) 与 [备份中断测试](https://github.com/LiteLoaderCC/LiteloaderCC/blob/f086fe97f897f8316671e33166773b06748839c5/tests/installer-backup.test.cjs) 的失败处理思路。实现独立编写，不引入它的运行时、插件、安装器或依赖。

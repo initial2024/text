@@ -42,8 +42,16 @@ final class GeckoScopedPermissionGate {
             !AccountBrowserSlots.validSessionId(contextId)||guest!=AccountBrowserSlots.isGuestId(contextId))
             throw new IllegalArgumentException("site_permission_context_invalid");
         try {
+            // A delayed lookup or dialog must not outlive its delegate, even
+            // during a handoff that retains the same session and context.
+            final java.lang.reflect.Method getter=ownedSession.getClass().getMethod("getPermissionDelegate");
+            final Object[] registered=new Object[1];
+            BooleanSupplier currentOwner=()->{
+                try{return registered[0]!=null&&getter.invoke(ownedSession)==registered[0]&&owner.getAsBoolean();}
+                catch(Exception unavailable){return false;}
+            };
             final GeckoPlaybackPermissions.Prompt prompts = c instanceof Activity
-                    ? new GeckoPlaybackPermissions.Prompt((Activity)c,ownedSession,contextId,guest,owner) : null;
+                    ? new GeckoPlaybackPermissions.Prompt((Activity)c,ownedSession,contextId,guest,currentOwner) : null;
             Class<?> delegate=load("org.mozilla.geckoview.GeckoSession$PermissionDelegate");
             Class<?> content=load("org.mozilla.geckoview.GeckoSession$PermissionDelegate$ContentPermission");
             Object impl=Proxy.newProxyInstance(delegate.getClassLoader(),
@@ -53,7 +61,6 @@ final class GeckoScopedPermissionGate {
                     if("equals".equals(event))return args!=null&&args.length>0&&proxy==args[0];
                     if("toString".equals(event))return "OmniGateScopedPermissionGate";
                     if(args==null||args.length<2)return null;
-                    boolean current=args[0]==ownedSession&&owner.getAsBoolean();
                     if("onAndroidPermissionsRequest".equals(event)){
                         if(args.length<3)return null;
                         Object callback=args[2];
@@ -66,7 +73,7 @@ final class GeckoScopedPermissionGate {
                     }
                     if("onContentPermissionRequest".equals(event)){
                         int deny=constant(content,"VALUE_DENY");
-                        if(!current||prompts==null)return newResult(deny);
+                        if(args[0]!=ownedSession||prompts==null||!currentOwner.getAsBoolean())return newResult(deny);
                         try{return prompts.request(args[1]);}
                         catch(Exception invalid){return newResult(deny);}
                     }
@@ -79,10 +86,10 @@ final class GeckoScopedPermissionGate {
                     }
                     return null;
                 });
+            registered[0]=impl;
             ownedSession.getClass().getMethod("setPermissionDelegate",delegate)
                 .invoke(ownedSession,impl);
-            Object installed=ownedSession.getClass().getMethod("getPermissionDelegate")
-                .invoke(ownedSession);
+            Object installed=getter.invoke(ownedSession);
             if(installed!=impl)throw new IllegalStateException("gecko_permission_owner_mismatch");
             if(prompts!=null)prompts.rememberRegistration();
             return true;

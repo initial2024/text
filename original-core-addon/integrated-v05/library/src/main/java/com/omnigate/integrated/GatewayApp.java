@@ -72,14 +72,44 @@ public final class GatewayApp {
     public static void setBackgroundKeepAliveEnabled(boolean value){
         prefs().edit().putBoolean("background_keepalive_enabled",value && autoStartEnabled()).apply();
     }
-    public static boolean tunnelEnabled(){return autoStartEnabled() && prefs().getBoolean("relay_enabled",false);}
+    private static volatile boolean pairingUncertain;
+    /** The saved secret and origin are one authorization. Never send the
+     * previous origin's key to a newly typed host by implicit reuse. */
+    static void saveRelayPair(String origin,String value){
+        String next=normalizeRelayBase(origin);
+        String key=value==null?"":value.trim();
+        if(!key.isEmpty()&&(key.length()<24||key.length()>256||key.contains("\n")||key.contains("\r")))
+            throw new IllegalArgumentException("invalid_relay_key");
+        synchronized(RelayRuntime.class){
+            String old=relayBaseUrl(),prior=relayKey();
+            if(!key.isEmpty()&&!old.equals(next)&&key.equals(prior))
+                throw new IllegalArgumentException("relay_key_requires_new_pair");
+            if(!pairingUncertain&&old.equals(next)&&key.equals(prior))return;
+            SharedPreferences p=prefs();
+            SharedPreferences.Editor restore=p.edit();
+            for(String field:new String[]{"relay_base_url","relay_key","custom_public_url"}){
+                if(p.contains(field))restore.putString(field,p.getString(field,""));
+                else restore.remove(field);
+            }
+            if(p.contains("custom_public_url_verified"))
+                restore.putBoolean("custom_public_url_verified",p.getBoolean("custom_public_url_verified",false));
+            else restore.remove("custom_public_url_verified");
+            RelayRuntime.stop();
+            pairingUncertain=true;
+            if(!p.edit().putString("relay_base_url",next).putString("relay_key",key)
+                    .remove("custom_public_url").remove("custom_public_url_verified").commit()){
+                // Best effort restore. Remain stopped even if this also fails.
+                restore.commit();
+                throw new IllegalStateException("relay_pair_not_saved");
+            }
+            pairingUncertain=false;
+        }
+    }
+    public static boolean tunnelEnabled(){return !pairingUncertain&&autoStartEnabled() && prefs().getBoolean("relay_enabled",false);}
     public static void setTunnelEnabled(boolean enabled){prefs().edit().putBoolean("relay_enabled",enabled && autoStartEnabled()).apply();}
     public static String relayKey(){return prefs().getString("relay_key","");}
     public static void setRelayKey(String v) {
-        String s=v==null?"":v.trim();
-        if (!s.isEmpty() && (s.length()<24||s.length()>256)) throw new IllegalArgumentException("Relay key length 24..256");
-        if(s.indexOf('\n')>=0||s.indexOf('\r')>=0)throw new IllegalArgumentException("Newlines forbidden");
-        prefs().edit().putString("relay_key",s).apply();
+        synchronized(RelayRuntime.class){saveRelayPair(relayBaseUrl(),v);}
     }
     /**
      * Per-Android-UID local 8787 credential. HMAC key is non-exportable in
@@ -178,10 +208,7 @@ public final class GatewayApp {
         }
     }
     public static void setRelayBaseUrl(String text){
-        String value=normalizeRelayBase(text);
-        prefs().edit().putString("relay_base_url",value)
-            .remove("custom_public_url").remove("custom_public_url_verified")
-            .commit();
+        synchronized(RelayRuntime.class){saveRelayPair(text,relayKey());}
     }
     public static String effectivePublicUrl(){return relayBaseUrl();}
     public static String relayWebSocketUrl(){

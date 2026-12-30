@@ -7,6 +7,10 @@ import java.util.function.BooleanSupplier;
  * follow the session across windows, but navigation, input and menus must not.
  */
 final class GeckoWindowScope implements BooleanSupplier {
+    // UI thread only. A new attachment supersedes its predecessor even if the
+    // old window closes *after* the handoff. Workers never inspect Gecko views.
+    private static final java.util.IdentityHashMap<Object,GeckoWindowScope> active =
+        new java.util.IdentityHashMap<>();
     private final BrowserSessionOwner owner;
     private final Object session,view,runtime;
     private boolean ready,closed;
@@ -24,6 +28,8 @@ final class GeckoWindowScope implements BooleanSupplier {
     // installed. A failed setup must never leave a partially usable window.
     void activate(){
         if(!matches())throw new IllegalStateException("gecko_window_changed_during_setup");
+        GeckoWindowScope prior=active.put(session,this);
+        if(prior!=null&&prior!=this)prior.closed=true;
         ready=true;
     }
 
@@ -35,7 +41,24 @@ final class GeckoWindowScope implements BooleanSupplier {
         catch(Exception unavailable){return false;}
     }
 
-    void close(){closed=true;}
+    void close(){
+        closed=true;
+        if(active.get(session)==this)active.remove(session);
+    }
+
+    /** Capture the exact initiating page for a pending picker or approval.
+     * An accepted download can still finish under its session's disk lease. */
+    static BooleanSupplier transfer(Object session,String id,Object delegate,String getter){
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())return ()->false;
+        GeckoWindowScope scope=active.get(session);
+        if(scope==null||!scope.owner.hasId(id))return ()->false;
+        BooleanSupplier page=scope.currentPage();
+        return ()->{
+            if(!page.getAsBoolean())return false;
+            try{return session.getClass().getMethod(getter).invoke(session)==delegate;}
+            catch(Exception unavailable){return false;}
+        };
+    }
     void pageChanged(){page++;}
     BooleanSupplier currentPage(){
         final long generation=page;

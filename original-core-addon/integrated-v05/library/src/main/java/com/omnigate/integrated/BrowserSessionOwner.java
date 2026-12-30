@@ -36,6 +36,7 @@ final class BrowserSessionOwner implements BooleanSupplier {
                 Boolean.TRUE.equals(session.getClass().getMethod("isOpen").invoke(session));
         }catch(Exception unavailable){return false;}
     }
+    boolean hasId(String expected){return id.equals(expected);}
     boolean liveOnly(){
         try{return live.getAsBoolean();}
         catch(RuntimeException closed){return false;}

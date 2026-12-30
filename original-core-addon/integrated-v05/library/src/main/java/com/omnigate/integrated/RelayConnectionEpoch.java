@@ -5,7 +5,7 @@ final class RelayConnectionEpoch {
     private long generation;
     private boolean running;
     private boolean connecting;
-    private boolean connected;
+    private boolean connected,closing;
     private boolean reconnectPending;
     private Object active;
 
@@ -25,13 +25,21 @@ final class RelayConnectionEpoch {
     }
 
     synchronized boolean opened(long id, Object socket) {
-        if (!isCurrent(id, socket)) return false;
+        if (!owns(id, socket)||connected||closing) return false;
         connected = true;
         return true;
     }
 
+    synchronized boolean closing(long id,Object socket){
+        if(!isCurrent(id,socket))return false;
+        connected=false;
+        closing=true;
+        return true;
+    }
+
     synchronized boolean ended(long id, Object socket) {
-        if (!isCurrent(id, socket)) return false;
+        if (!owns(id, socket)) return false;
+        closing=false;
         active = null;
         connecting = false;
         connected = false;
@@ -54,6 +62,10 @@ final class RelayConnectionEpoch {
     }
 
     synchronized boolean isCurrent(long id, Object socket) {
+        return connected && owns(id,socket);
+    }
+
+    private boolean owns(long id,Object socket) {
         return running && id == generation && socket != null && active == socket;
     }
 
@@ -61,6 +73,7 @@ final class RelayConnectionEpoch {
 
     synchronized void stop() {
         running = false;
+        closing=false;
         generation++;
         active = null;
         connecting = false;

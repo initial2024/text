@@ -97,7 +97,8 @@ final class AccountTimeZoneUi {
             BooleanSupplier currentSessionOwner){
         if(c==null||anchor==null||!AccountBrowserSlots.supported(provider)||
             slot<0||slot>=AccountBrowserStore.count(c,provider))return;
-        final String expectedContext=AccountBrowserStore.contextId(c,provider,slot);
+        final String expectedContext=AccountBrowserStore.savedContextId(c,provider,slot);
+        if(expectedContext==null)return;
         android.widget.PopupMenu picker=new android.widget.PopupMenu(c,anchor);
         for(int i=0;i<NAMES.length;i++){
             picker.getMenu().add(0,i+1,i,NAMES[i]+" · "+ZONES[i]);
@@ -111,7 +112,7 @@ final class AccountTimeZoneUi {
                 if(currentSessionOwner==null||
                     !currentSessionOwner.getAsBoolean()||
                     !expectedContext.equals(
-                        AccountBrowserStore.contextId(c,provider,slot))){
+                        AccountBrowserStore.savedContextId(c,provider,slot))){
                     Toast.makeText(c,"账号空间已切换，时区修改已取消",
                         Toast.LENGTH_SHORT).show();
                     return true;
@@ -135,8 +136,11 @@ final class AccountTimeZoneUi {
         if(a==null||a.isFinishing()||a.isDestroyed()||
             !AccountBrowserSlots.supported(provider)||slot<0||
             slot>=AccountBrowserStore.count(a,provider))return;
-        final String expectedContext=AccountBrowserStore.contextId(
+        final String expectedContext=AccountBrowserStore.savedContextId(
             a,provider,slot);
+        if(expectedContext==null){
+            Toast.makeText(a,"请先打开该账号空间",Toast.LENGTH_SHORT).show();return;
+        }
         LinearLayout root=new LinearLayout(a);
         root.setPadding(24,16,24,16);root.setOrientation(1);
         TextView liveText=new TextView(a);
@@ -156,6 +160,7 @@ final class AccountTimeZoneUi {
             new AlertDialog.Builder(a).setTitle("当前空间 · 显示时区")
                 .setItems(NAMES,(dialog,which)->{
                     try{
+                        if(!AccountBrowserStore.owns(a,provider,slot,expectedContext))return;
                         AccountBrowserStore.setClockTimeZone(a,provider,slot,ZONES[which]);
                         clock.refresh();
                     }catch(RuntimeException failed){
@@ -163,7 +168,7 @@ final class AccountTimeZoneUi {
                     }
                 }).setNegativeButton("取消",null).show());
         button(a,root,"自定义 IANA 时区").setOnClickListener(v->{
-            EditText input=new EditText(a);
+            AccountInput input=new AccountInput(a,()->AccountBrowserStore.owns(a,provider,slot,expectedContext));
             input.setSingleLine(true);input.setInputType(InputType.TYPE_CLASS_TEXT);
             input.setText(AccountBrowserStore.clockTimeZone(a,provider,slot));
             input.setHint("America/New_York");
@@ -175,6 +180,7 @@ final class AccountTimeZoneUi {
                 try{
                     String zone=AccountClockFormat.validate(
                         input.getText().toString().trim());
+                    if(!input.current())return;
                     AccountBrowserStore.setClockTimeZone(a,provider,slot,zone);
                     edit.dismiss();clock.refresh();
                 }catch(RuntimeException bad){
@@ -185,7 +191,7 @@ final class AccountTimeZoneUi {
         });
         button(a,root,"设置此空间的本地虚拟日期和时间").setOnClickListener(v->{
             try{
-                if(!expectedContext.equals(AccountBrowserStore.contextId(
+                if(!expectedContext.equals(AccountBrowserStore.savedContextId(
                     a,provider,slot)))return;
                 final String iana=AccountBrowserStore.clockTimeZone(a,provider,slot);
                 final long current=AccountClockFormat.simulatedNow(
@@ -199,7 +205,7 @@ final class AccountTimeZoneUi {
                             (time,hour,minute)->{
                                 try{
                                     if(!expectedContext.equals(
-                                        AccountBrowserStore.contextId(
+                                        AccountBrowserStore.savedContextId(
                                             a,provider,slot)))return;
                                     // Preserve current time as the origin.
                                     // The local offset walks forward normally
@@ -229,7 +235,7 @@ final class AccountTimeZoneUi {
         });
         button(a,root,"恢复真实时间（本空间偏移归零）").setOnClickListener(v->{
             try{
-                if(!expectedContext.equals(AccountBrowserStore.contextId(
+                if(!expectedContext.equals(AccountBrowserStore.savedContextId(
                     a,provider,slot)))return;
                 AccountBrowserStore.setVirtualClockShift(a,provider,slot,0L);
                 clock.refresh();

@@ -245,7 +245,25 @@ public final class Test {
         verify(request(p(A,u,4)).value==1,"cross-principal and private records ignored");
         storage.ignoreClear=true;revoke();
         verify(Toast.text.contains("暂未确认") && saved.value==1,"silent failed revoke does not claim success");
-        storage.ignoreClear=false;revoke();
+        // Suspend the read of an existing grant and revoke before it returns.
+        storage.defer=true;
+        GeckoResult<Integer> stale=request(p(A,u,4));
+        Runnable late=GeckoResult.release;
+        storage.defer=false;
+        GeckoPlaybackPermissions.showSitePermissions(host,"chatgpt",0);
+        int selected=latest.labels[0].contains("有声")?0:1;
+        latest.items.onClick(latest,selected);
+        storage.defer=true;
+        latest.positive.onClick(latest,0);
+        Runnable clear=GeckoResult.release;
+        verify(stale.done&&stale.value==3,"revoke cancels in-flight permission immediately");
+        late.run();
+        verify(stale.value==3&&request(p(A,u,4)).value==3,"late allow cannot cross revocation");
+        storage.defer=false;
+        verify(request(p(A,u,5)).value==2,"sibling permission unaffected during revoke");
+        storage.ignoreClear=false;
+        clear.run();
+        latest=null;
         verify(Toast.text.contains("已撤销") && storage.writes==2 && saved.value==3 &&
                 muted.value==2 && foreign.value==1 && cross.value==2 && privateGrant.value==2,"exact targeted reset");
         verify(!request(p(A,u,4)).done,"prompt after revoke");
@@ -263,6 +281,18 @@ public final class Test {
         live=false;GeckoResult.release.run();
         verify(waiting.value==3,"owner lost during in-flight lookup");
         live=true;
+        waiting=request(p(A,u,4));
+        var previous=session.getPermissionDelegate();
+        session.setPermissionDelegate(null);
+        GeckoResult.release.run();
+        verify(waiting.value==3,"cached allow cannot cross delegate change");
+        verify(previous.onContentPermissionRequest(session,p(A,u,4)).value==2,"obsolete delegate rejected");
+        session.setPermissionDelegate(previous);
+        waiting=request(p(A,u,4));
+        GeckoScopedPermissionGate.install(host,session,A,false,()->live);
+        verify(waiting.done&&waiting.value==3,"replacement cancels pending request");
+        GeckoResult.release.run();
+        GeckoPlaybackPermissions.pageChanged(session,u);
         waiting=request(p(A,u,4));
         GeckoPlaybackPermissions.pageChanged(session,"https://other.test");
         GeckoResult.release.run();

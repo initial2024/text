@@ -410,7 +410,7 @@ public final class SidecarProxyServer {
                     "1".equals(cleanHeader(request.headers.get("x-omnigate-public-relay")));
 
             if (publicRequest) {
-                if (!exactPublicKey(request)||
+                if (!GatewayApp.tunnelEnabled()||!exactPublicKey(request)||
                     !GatewayApp.localApiKeyMatches(cleanHeader(
                         request.headers.get("x-omnigate-instance-key")))) {
                     writeJson(out, 401, new JSONObject()
@@ -424,6 +424,13 @@ public final class SidecarProxyServer {
                         .put("error", "unauthorized")
                         .put("message", "This Android installation requires its unique local API key")
                         .put("authMode", "localhost-keystore-exact"));
+                return;
+            }
+
+            // Do not let the URL implementation normalize a different route
+            // into a model POST after the exact-path authorization checks.
+            if(!MainAccountRoutePolicy.validRoute(request.method,request.path,request.body.length)){
+                writeJson(out,400,new JSONObject().put("error","invalid_native_request_route"));
                 return;
             }
 
@@ -496,6 +503,13 @@ public final class SidecarProxyServer {
                 riskAdmitted=true;
             }
 
+            String handoff=request.headers.get(MainAccountRequestGuard.Handoff.HEADER);
+            if(handoff!=null&&(publicRequest||!globalNativeAdmitted||
+                    !"/v1/chat/completions".equals(request.path))){
+                writeJson(out,403,new JSONObject().put("error","invalid_local_request_origin"));
+                return;
+            }
+
             // Independently routed official Claude API. It does NOT impersonate
             // claude.ai or share the original Gecko driver. Never expose the
             // caller's Anthropic credential through the public relay path.
@@ -546,8 +560,8 @@ public final class SidecarProxyServer {
             // accepted ONLY if Android's captured exact Service instance
             // holds the live loopback socket and the same driver as ApiServer.
             // Static isRunning or TCP connectivity is NEVER enough.
-            if ("POST".equals(request.method)
-                    && request.path.startsWith("/v1/chat/completions")) {
+            MainAccountRequestGuard.Binding binding=null;
+            if (riskAdmitted) {
                 JSONObject currentOwner=OriginalCoreBridge.diagnoseActiveNativeOwner();
                 if (!currentOwner.optBoolean("verified", false)
                         && !OriginalCoreBridge.originalOverlayActive()) {
@@ -582,6 +596,12 @@ public final class SidecarProxyServer {
                         .put("hint","Keep the generating browser alive. "+
                             "Inspect /health; never force handoff or blindly "+
                             "route to an unknown listener."));
+                    return;
+                }
+                binding=MainAccountRequestGuard.bind(localHourChannel);
+                if(binding==null||handoff!=null&&!MainAccountRequestGuard.Handoff.consume(handoff,binding)){
+                    traceAdmissionRejection("native_identity_unverified");
+                    writeJson(out,409,new JSONObject().put("error","native_identity_unverified"));
                     return;
                 }
             }
@@ -634,7 +654,7 @@ public final class SidecarProxyServer {
                     }
                     if(!admitLocalHourlySubmission(out,localHourChannel))return;
                     AttachmentApiBridge.Result result=
-                        AttachmentApiBridge.execute(prepared);
+                        AttachmentApiBridge.execute(prepared,binding);
                     if(result.http==200 && prepared.clientRequestedStream) {
                         writeVerifiedAttachmentSse(out,result.body);
                     } else {
@@ -720,14 +740,14 @@ public final class SidecarProxyServer {
                 }
             }
             if(riskAdmitted && !admitLocalHourlySubmission(out,localHourChannel))return;
-            proxyToFrozenCore(request, out, titleRequest, activeRisk);
+            proxyToFrozenCore(request, out, titleRequest, activeRisk,binding);
         } catch (Throwable e) {
             ProxyTrace trace=CURRENT_TRACE.get();
             if(trace!=null){
                 trace.error=e.getClass().getSimpleName();
                 trace.stage="transport_exception";
             }
-            status("Sidecar 请求异常 · " + shortError(e));
+            status("Sidecar 请求异常 · " + e.getClass().getSimpleName());
             // Previously an exception before the first HTTP header could
             // silently close the socket, producing DSH [0] no reply.
             // Never write a second response if bytes have already started.
@@ -821,18 +841,26 @@ public final class SidecarProxyServer {
     }
 
     private void proxyToFrozenCore(Request request, BufferedOutputStream clientOut,
-            boolean titleRequest,UpstreamRiskCircuit activeRisk)
+            boolean titleRequest,UpstreamRiskCircuit activeRisk,MainAccountRequestGuard.Binding binding)
             throws IOException, org.json.JSONException {
         HttpURLConnection upstream = null;
         InputStream upstreamBody = null;
         // Read-only snapshot BEFORE posting to 1604. Never post twice.
-        NativeEmptyAnchor currentAnswerAnchor=captureNativeEmptyAnchor(request);
+        NativeEmptyAnchor currentAnswerAnchor=captureNativeEmptyAnchor(request,binding);
         try {
             if (OriginalCoreBridge.isPortConflicted())
                 throw new IOException("native_proxy_port_conflict: 8787 -> 8787 prohibited");
+            // Even a bodyless model-list request carries an upstream key.
+            // A responding TCP port alone cannot authorize its disclosure.
+            int port=binding==null?OriginalCoreBridge.configuredPort():binding.port;
+            NativeGeckoContextInspector.Endpoint reader=null;
+            if(binding==null){
+                try{reader=OriginalCoreBridge.verifiedEndpoint();}
+                catch(Exception missing){throw new IOException("native_reader_unverified");}
+                if(port!=OriginalCoreBridge.configuredPort())throw new IOException("native_reader_port_changed");
+            }
             URL url = new URL(
-                    "http://127.0.0.1:"
-                            + OriginalCoreBridge.configuredPort()
+                    "http://127.0.0.1:" + port
                             + request.path);
             upstream = (HttpURLConnection) url.openConnection();
             upstream.setRequestMethod(request.method);
@@ -847,7 +875,7 @@ public final class SidecarProxyServer {
             for (Map.Entry<String, String> entry : request.headers.entrySet()) {
                 String name = entry.getKey();
                 String lower = name.toLowerCase(Locale.ROOT);
-                if (isHopByHop(lower)
+                if (isHopByHop(lower)||MainAccountRoutePolicy.privateHeader(lower)
                         || "host".equals(lower)
                         || "content-length".equals(lower)
                         || "authorization".equals(lower)
@@ -876,13 +904,28 @@ public final class SidecarProxyServer {
             if (nativeBody.length > 0) {
                 upstream.setDoOutput(true);
                 upstream.setFixedLengthStreamingMode(nativeBody.length);
+                if(binding==null||!binding.current()){
+                    writeJson(clientOut,409,new JSONObject().put("error","native_owner_changed_before_submission"));
+                    return;
+                }
                 try (OutputStream bodyOut = upstream.getOutputStream()) {
+                    binding.requireCurrent();
                     bodyOut.write(nativeBody);
                     bodyOut.flush();
                 }
             }
             traceStage("waiting_native_response_headers");
             int statusCode = upstream.getResponseCode();
+            if(reader!=null){
+                try{
+                    if(!reader.same(OriginalCoreBridge.verifiedEndpoint())||port!=OriginalCoreBridge.configuredPort())
+                        throw new IOException("native_reader_changed");
+                }catch(Exception lost){throw new IOException("native_reader_unverified");}
+            }
+            if(binding!=null&&!binding.current()){
+                writeJson(clientOut,502,new JSONObject().put("error","native_owner_changed_delivery_unknown_do_not_retry"));
+                return;
+            }
             if(activeRisk!=null){
                 activeRisk.observe(statusCode,
                     upstream.getHeaderField("Retry-After"),
@@ -918,7 +961,7 @@ public final class SidecarProxyServer {
                     continue;
                 }
                 String lower = e.getKey().toLowerCase(Locale.ROOT);
-                if (isHopByHop(lower)
+                if (isHopByHop(lower)||MainAccountRoutePolicy.privateHeader(lower)
                         || "content-length".equals(lower)) {
                     continue;
                 }
@@ -928,6 +971,7 @@ public final class SidecarProxyServer {
             upstreamBody = statusCode >= 400
                     ? upstream.getErrorStream()
                     : upstream.getInputStream();
+            if(binding!=null&&upstreamBody!=null)upstreamBody=binding.guardResponse(upstreamBody);
             if(trace!=null){
                 trace.upstreamKind=isPlainSseResponse(responseHeaders)?
                     "sse":isJsonResponse(responseHeaders)?"json":"other";
@@ -1113,17 +1157,22 @@ public final class SidecarProxyServer {
             if (line.isEmpty()) break;
 
             int colon = line.indexOf(':');
-            if (colon <= 0) continue;
+            if (colon<=0||line.charAt(0)==' '||line.charAt(0)=='\t'||
+                    !line.substring(0,colon).matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+"))
+                throw new IOException("invalid HTTP header");
             String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
             String value = line.substring(colon + 1).trim();
+            if(headers.containsKey(name)&&MainAccountRoutePolicy.singletonHeader(name))
+                throw new IOException("ambiguous_request_header");
             headers.put(name, value);
         }
 
         byte[] body = new byte[0];
-        String transferEncoding =
-                cleanHeader(headers.get("transfer-encoding")).toLowerCase(Locale.ROOT);
-
-        if (transferEncoding.contains("chunked")) {
+        String transferEncoding=headers.get("transfer-encoding");
+        if(transferEncoding!=null)transferEncoding=transferEncoding.toLowerCase(Locale.ROOT);
+        if(transferEncoding!=null&&(!"chunked".equals(transferEncoding)||
+                headers.containsKey("content-length")))throw new IOException("ambiguous_request_framing");
+        if ("chunked".equals(transferEncoding)) {
             body = readChunkedBody(in);
         } else {
             int contentLength = parseContentLength(headers.get("content-length"));
@@ -1148,6 +1197,7 @@ public final class SidecarProxyServer {
             String sizeHex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
 
             int size;
+            if(!sizeHex.matches("[0-9a-fA-F]+"))throw new IOException("invalid chunk size");
             try {
                 size = Integer.parseInt(sizeHex, 16);
             } catch (NumberFormatException e) {
@@ -1157,18 +1207,19 @@ public final class SidecarProxyServer {
             if (size == 0) {
                 while (true) {
                     String trailer = readLine(in, 32 * 1024);
-                    if (trailer == null || trailer.isEmpty()) break;
+                    if(trailer==null)throw new EOFException("incomplete chunked body");
+                    if(trailer.isEmpty())break;
                 }
                 break;
             }
 
-            if (size < 0 || out.size() + size > MAX_BODY_BYTES) {
+            if (size < 0 || size > MAX_BODY_BYTES-out.size()) {
                 throw new IOException("chunked request body exceeds 64 MiB");
             }
 
             out.write(readExact(in, size));
             String after = readLine(in, 4);
-            if (after == null) throw new EOFException("chunk terminator EOF");
+            if (after==null||!after.isEmpty())throw new IOException("invalid chunk terminator");
         }
 
         return out.toByteArray();
@@ -1193,7 +1244,7 @@ public final class SidecarProxyServer {
             int b = in.read();
             if (b < 0) {
                 if (out.size() == 0) return null;
-                break;
+                throw new EOFException("incomplete HTTP line");
             }
 
             if (previous == '\r' && b == '\n') {
@@ -1204,6 +1255,7 @@ public final class SidecarProxyServer {
                 return new String(raw, 0, len, StandardCharsets.ISO_8859_1);
             }
 
+            if(b=='\n'||previous=='\r'||b==0)throw new IOException("invalid HTTP line break");
             out.write(b);
             previous = b;
         }
@@ -1216,8 +1268,9 @@ public final class SidecarProxyServer {
     }
 
     private int parseContentLength(String value) throws IOException {
-        String v = cleanHeader(value);
-        if (v.isEmpty()) return 0;
+        if(value==null)return 0;
+        String v=value.trim();
+        if(!v.matches("[0-9]+"))throw new IOException("invalid content-length");
         try {
             long length = Long.parseLong(v);
             if (length < 0 || length > Integer.MAX_VALUE) {
@@ -1339,11 +1392,13 @@ public final class SidecarProxyServer {
     private static final class NativeEmptyAnchor {
         final int sequence;
         final String ownerKind, baselineAnswer, model;
-        NativeEmptyAnchor(int seq,String owner,String baseline,String modelName){
+        final MainAccountRequestGuard.Binding binding;
+        NativeEmptyAnchor(int seq,String owner,String baseline,String modelName,MainAccountRequestGuard.Binding binding){
+            this.binding=binding;
             sequence=seq;ownerKind=owner;baselineAnswer=baseline;model=modelName;
         }
     }
-    private static NativeEmptyAnchor captureNativeEmptyAnchor(Request request){
+    private static NativeEmptyAnchor captureNativeEmptyAnchor(Request request,MainAccountRequestGuard.Binding binding){
         if(!"POST".equals(request.method) ||
            !"/v1/chat/completions".equals(request.path) ||
            !isStreamingChatRequest(request) ||
@@ -1372,9 +1427,9 @@ public final class SidecarProxyServer {
                state.optBoolean("generating",true) ||
                page.optBoolean("autoRolloverActive",false))return null;
             int previousSeq=page.optInt("lastSubmissionSequence",-1);
-            if(previousSeq<0)return null;
+            if(previousSeq<0||binding==null||!binding.current())return null;
             return new NativeEmptyAnchor(previousSeq,ownerKind,
-                state.optString("answer",""),data.optString("model","deepseek-chat"));
+                state.optString("answer",""),data.optString("model","deepseek-chat"),binding);
         }catch(Throwable unavailable){return null;}
     }
 
@@ -1448,7 +1503,7 @@ public final class SidecarProxyServer {
             try{
                 JSONObject owner=OriginalCoreBridge.diagnoseActiveNativeOwner();
                 if(!owner.optBoolean("verified",false) ||
-                   !anchor.ownerKind.equals(owner.optString("ownerKind",""))){
+                   !anchor.ownerKind.equals(owner.optString("ownerKind",""))||!anchor.binding.current()){
                     if(tr!=null)tr.nativeEmptyRecovery="owner_changed";
                     writeNativeRecoveryError(output,"verified_owner_changed");
                     return;
@@ -1467,6 +1522,11 @@ public final class SidecarProxyServer {
                     && page.optBoolean("assistantReplyChangedSinceSend",false);
                 if(matched){
                     JSONObject state=OriginalCoreBridge.inspectVerifiedApiAnswer();
+                    if(!anchor.binding.current()||OriginalCoreBridge.diagnoseVerifiedApiPage()
+                            .optInt("lastSubmissionSequence",-1)!=anchor.sequence+1){
+                        writeNativeRecoveryError(output,"verified_session_changed");
+                        return;
+                    }
                     String text=TitleCompat.stripSpeakerPrefix(
                         state.optString("answer",""));
                     int reportedLen=page.optInt("assistantReplyChars",-1);

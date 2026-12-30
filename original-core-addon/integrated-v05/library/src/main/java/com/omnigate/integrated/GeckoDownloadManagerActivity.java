@@ -231,7 +231,7 @@ public final class GeckoDownloadManagerActivity extends Activity {
             AccountBrowserStore.owns(this,provider,slot,contextId));
     }
     private void exportFile(String name){
-        if(!available()||!GeckoBrowserDownloads.cleanName(name).equals(name))return;
+        if(exportFilename!=null||!available()||!GeckoBrowserDownloads.cleanName(name).equals(name))return;
         if(GeckoBrowserDownloads.finishedFile(this,contextId,name)==null)return;
         exportFilename=name;
         try{
@@ -269,7 +269,8 @@ public final class GeckoDownloadManagerActivity extends Activity {
                     sinceCheck+=n;
                     if(sinceCheck>=1024*1024)sinceCheck=0;
                 }
-                out.flush();success=true;
+                if(!workerOwned())throw new java.io.IOException("owner_changed");
+                out.flush();success=workerOwned();
             }catch(Exception ignored){}
             final boolean ok=success;
             runOnUiThread(()->Toast.makeText(this,

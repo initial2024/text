@@ -12,6 +12,7 @@ public class Context {
  private File dir(String n){File f=new File(System.getProperty("test.root"),n);f.mkdirs();return f;}
  public File getCacheDir(){return dir("cache");}
  public File getNoBackupFilesDir(){return dir("app");}
+ public boolean stopService(Intent i){return true;}
  public void startActivity(Intent i){throw new AssertionError();}
  public Context getContentResolver(){return this;}
  public OutputStream openOutputStream(android.net.Uri u,String mode){throw new AssertionError();}

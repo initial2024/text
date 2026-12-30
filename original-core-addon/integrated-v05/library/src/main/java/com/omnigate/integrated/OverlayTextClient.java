@@ -17,9 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class OverlayTextClient {
     private static final AtomicBoolean SENDING = new AtomicBoolean(false);
-    private static volatile String draft = "你好，请只回复：文本接口测试成功。";
+    private static final String DEFAULT_DRAFT="你好，请只回复：文本接口测试成功。";
+    private static volatile MainAccountRequestGuard.ScopedText draft;
     private static volatile String status = "未发送。先在当前模型网页确认文字对话可用。";
-    private static volatile String response = "";
+    private static volatile MainAccountRequestGuard.ScopedText response;
     private static volatile String lastModel = "";
     private static volatile int lastHttp = 0;
     private static volatile int revision = 0;
@@ -27,23 +28,36 @@ public final class OverlayTextClient {
     private OverlayTextClient() {}
 
     public static boolean isSending() { return SENDING.get(); }
-    public static String draft() { return draft; }
+    static String draft(MainAccountRequestGuard.Binding binding) {
+        var saved=draft;
+        return saved==null?DEFAULT_DRAFT:saved.read(binding,DEFAULT_DRAFT);
+    }
     public static String status() { return status; }
-    public static String response() { return response; }
+    public static String response() {
+        var saved=response;
+        if(saved==null||saved.owner==null||!saved.owner.current()||response!=saved)return "";
+        if(saved.text.isEmpty())return OverlayAttachmentDraft.reply();
+        return saved.text;
+    }
     public static String lastModel() { return lastModel; }
     public static int lastHttp() { return lastHttp; }
-    public static boolean lastSuccess() { return lastSuccess; }
+    private static volatile MainAccountRequestGuard.Ticket textOwner;
+    public static boolean lastSuccess() {
+        var owner=textOwner;
+        return lastSuccess&&owner!=null&&owner.current()&&owner==textOwner;
+    }
     public static int revision() { return revision; }
 
     /** Display a verified attachment result using the existing scrollable
      * text reply and Copy action. Never mark it as a successful text E2E
      * check, and never turn an upstream HTTP 502 into HTTP 200.
      */
-    public static void presentAttachmentReply(String answer, String evidence) {
+    static void presentAttachmentReply(String answer,String evidence,MainAccountRequestGuard.Ticket owner) {
         if(answer==null || answer.trim().isEmpty())return;
         // AttachmentDraft owns the exact verified copy text; do not store a
         // shorter secondary 8k preview as the source for "Copy".
-        response=OverlayAttachmentDraft.reply();
+        // Delegate to the draft so Clear also invalidates the text tab's copy.
+        response=new MainAccountRequestGuard.ScopedText(owner,"");
         status="附件回复（"+evidence+"）；已接收 "+
             OverlayAttachmentDraft.replyStoredChars()+" / "+
             OverlayAttachmentDraft.replySourceChars()+" 字符"+
@@ -52,21 +66,22 @@ public final class OverlayTextClient {
         revision++;
     }
 
-    public static void setDraft(String input) {
-        if (input != null) draft = input.substring(0, Math.min(input.length(), 3000));
+    static void setDraft(String input,MainAccountRequestGuard.Ticket editor) {
+        if(input!=null&&editor!=null)
+            draft=new MainAccountRequestGuard.ScopedText(editor,input.substring(0,Math.min(input.length(),3000)));
     }
     private static void report(String state, String body, int http, boolean ok) {
         status = state;
-        response = body;
+        response=body.isEmpty()?null:new MainAccountRequestGuard.ScopedText(textOwner,body);
         lastHttp = http;
         lastSuccess = ok;
         revision++;
     }
 
-    public static String send(String input) {
-        setDraft(input);
-        if (draft.trim().isEmpty()) return "请输入非空文字；本次未发送";
-        if (draft.length() > 3000) return "单次测试最多 3000 字";
+    static String send(String input,MainAccountRequestGuard.Ticket editor) {
+        final String prompt=input==null?"":input;
+        if (prompt.trim().isEmpty()) return "请输入非空文字；本次未发送";
+        if (prompt.length() > 3000) return "单次测试最多 3000 字";
         if (!SENDING.compareAndSet(false, true)) return "已有文字请求正在等待，未重复发送";
 
         if (!OriginalCoreBridge.originalHostAlive()) {
@@ -100,13 +115,21 @@ public final class OverlayTextClient {
             return status;
         }
 
-        final String prompt = draft;
+        final MainAccountRequestGuard.Binding binding=MainAccountRequestGuard.bind(ProviderRiskScopes.fromModel(model));
+        if(editor==null||!editor.matches(binding)){
+            SENDING.set(false);
+            return "当前原版会话归属不明，文字未提交";
+        }
+        setDraft(prompt,editor);
+        response=null;
+        lastSuccess=false;
+        textOwner=editor;
         lastModel = model;
         report("请求已发起：" + model + "。正在等待真实文本回复，不主动截停。",
             "", 0, false);
         new Thread(() -> {
             HttpURLConnection connection = null;
-            try {
+            try(var handoff=new MainAccountRequestGuard.Handoff(binding)) {
                 // The frozen original ApiServer.extractPrompt() formats each
                 // user message as "用户：" + content. A narrow private bridge
                 // recognizes this marker ONLY for this single-user plain text
@@ -122,13 +145,17 @@ public final class OverlayTextClient {
                 connection = (HttpURLConnection)new URL(
                     "http://127.0.0.1:8787/v1/chat/completions").openConnection();
                 connection.setRequestMethod("POST");
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty(MainAccountRequestGuard.Handoff.HEADER,handoff.token);
                 connection.setConnectTimeout(10000);
                 connection.setReadTimeout(0);
                 connection.setRequestProperty("Authorization", GatewayApp.localApiHeader());
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 connection.setDoOutput(true);
                 connection.setFixedLengthStreamingMode(body.length);
+                binding.requireCurrent();
                 try (OutputStream out = connection.getOutputStream()) {
+                    binding.requireCurrent();
                     out.write(body);
                 }
 
@@ -150,6 +177,7 @@ public final class OverlayTextClient {
                         }
                     }
                 }
+                binding.requireCurrent();
                 String rawText = new String(raw.toByteArray(), StandardCharsets.UTF_8);
                 if (oversized) {
                     report("上游响应超过 2 MiB，已完整读取但未缓存；"+
@@ -179,10 +207,7 @@ public final class OverlayTextClient {
                     }
                 }
             } catch (Exception ex) {
-                String detail=ex.getMessage();
-                report("文字请求失败：" + ex.getClass().getSimpleName() +
-                    (detail==null?"":" · "+detail.substring(0,Math.min(180,detail.length()))),
-                    "",0,false);
+                report("文字请求未确认，未自动重试：" + ex.getClass().getSimpleName(),"",0,false);
             } finally {
                 if (connection!=null) connection.disconnect();
                 SENDING.set(false);

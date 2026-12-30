@@ -166,11 +166,12 @@ final class GeckoBrowserDownloads {
         final String contextId;
         final String source,filename;
         final boolean guest;
-        final BooleanSupplier owner;
+        final BooleanSupplier owner,approval;
         final String token=UUID.randomUUID().toString();
         final AtomicBoolean taken=new AtomicBoolean();
         final AtomicBoolean cancelled=new AtomicBoolean();
-        Transfer(Context app,Object session,InputStream body,String id,String source,String name,boolean guest,BooleanSupplier owner){
+        Transfer(Context app,Object session,InputStream body,String id,String source,String name,boolean guest,BooleanSupplier owner,BooleanSupplier approval){
+            this.approval=approval;
             this.app=app.getApplicationContext();
             this.session=session;this.body=body;this.contextId=id;this.source=source;
             this.filename=name;this.guest=guest;this.owner=owner;
@@ -253,7 +254,8 @@ final class GeckoBrowserDownloads {
                     InputStream body=value instanceof InputStream?(InputStream)value:null;
                     int status=((Number)response.getClass().getField("statusCode")
                         .get(response)).intValue();
-                    if(args[0]!=session||!owner.getAsBoolean()
+                    BooleanSupplier approval=GeckoWindowScope.transfer(session,contextId,o,"getContentDelegate");
+                    if(args[0]!=session||!owner.getAsBoolean()||!approval.getAsBoolean()
                        ||!AccountBrowserSlots.validSessionId(contextId)
                        ||isRetired(contextId)){
                         closeQuietly(body);return null;
@@ -264,7 +266,7 @@ final class GeckoBrowserDownloads {
                         startStage(c,contextId,UUID.randomUUID().toString(),rejected);
                         closeQuietly(body);return null;
                     }
-                    Transfer t=new Transfer(c,session,body,contextId,source,headerFileName(response),guest,owner);
+                    Transfer t=new Transfer(c,session,body,contextId,source,headerFileName(response),guest,owner,approval);
                     Transfer older;
                     synchronized(LOCK){
                         older=pending;
@@ -315,7 +317,7 @@ final class GeckoBrowserDownloads {
         // No registry lookup under the transfer lock: account removal takes
         // the registry lock before it cancels pending file operations.
         if(checked==null||!checked.token.equals(token))return null;
-        if(!checked.owner.getAsBoolean()){cancel(token);return null;}
+        if(!checked.approval.getAsBoolean()||!checked.owner.getAsBoolean()){cancel(token);return null;}
         synchronized(LOCK){
             if(pending!=checked||pending.cancelled.get()||
                retiredContexts.contains(pending.contextId))return null;
@@ -351,7 +353,7 @@ final class GeckoBrowserDownloads {
         Transfer t;
         synchronized(LOCK){t=pending;}
         if(t==null||!t.token.equals(token))return false;
-        if(!t.owner.getAsBoolean()){cancel(token);return false;}
+        if(!t.approval.getAsBoolean()||!t.owner.getAsBoolean()){cancel(token);return false;}
         synchronized(LOCK){
             if(pending!=t||t.cancelled.get()||retiredContexts.contains(t.contextId)||
                !t.taken.compareAndSet(false,true))

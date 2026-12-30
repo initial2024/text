@@ -14,7 +14,7 @@ public final class RelayRuntime {
     private RelayRuntime(){}
 
     public static synchronized boolean isStarted(){
-        return relay != null;
+        return relay != null && relay.isRunning();
     }
 
     public static synchronized boolean isConnected(){
@@ -31,10 +31,12 @@ public final class RelayRuntime {
         String relayUrl=GatewayApp.relayWebSocketUrl();
         String publicUrl=GatewayApp.effectivePublicUrl();
         if(relayUrl.isEmpty() || publicUrl.isEmpty()){
+            stop();
             GatewayApp.setTunnelStatus("请先在设置中输入自己的 HTTPS Relay 地址");
             return GatewayApp.tunnelStatus();
         }
         if(key==null || key.length()<24){
+            stop();
             GatewayApp.setTunnelStatus("Relay 配对 Key 未配置或长度无效");
             return GatewayApp.tunnelStatus();
         }

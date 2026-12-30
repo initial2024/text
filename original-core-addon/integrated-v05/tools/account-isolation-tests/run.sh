@@ -6,17 +6,20 @@ base=original-core-addon/integrated-v05
 src=$base/library/src/main/java/com/omnigate/integrated
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-tests=(AccountBrowserSlots AccountQuickSwitchRows SitePlaybackPolicy GeckoDownloadResponsePolicy BrowserViewport LocalPasswordAdvice)
+tests=(AccountBrowserSlots AccountQuickSwitchRows SitePlaybackPolicy GeckoDownloadResponsePolicy BrowserViewport LocalPasswordAdvice MainAccountRoutePolicy ProviderRiskScopes RelayActiveRequestIds RelayConnectionEpoch RelayReplySendGate RelaySseCompletionGate UpstreamRiskCircuit)
 files=("$here"/src/*.java)
 for n in "${tests[@]}"; do files+=("$src/$n.java" "$base/relay-tests/${n}Test.java"); done
-for n in AccountInput GeckoWindowScope GeckoAccountNavigationGuard GeckoEmptyLoginStorage LocalContextEstimator LocalContextLedger BrowserSessionOwner GeckoLiveWindowHandoff GeckoBrowserTransfers GeckoDownloadManagerActivity GeckoAccountIsolationAudit AccountBrowserStore AccountClockFormat SlidingHourAcknowledgements VoluntaryAccountBudget AccountMetadataStore AccountStorageCleaner GeckoBrowserDownloads GeckoUploadStaging GuestFileLease; do files+=("$src/$n.java"); done
+for n in OverlayAttachmentDraft MainAccountTargetStore MainAccountRequestGuard NativeGeckoContextInspector RelayQueuePacer RelayRequestLimiter AccountInput GeckoWindowScope GeckoAccountNavigationGuard GeckoEmptyLoginStorage LocalContextEstimator LocalContextLedger BrowserSessionOwner GeckoLiveWindowHandoff GeckoBrowserTransfers GeckoDownloadManagerActivity GeckoAccountIsolationAudit AccountBrowserStore AccountClockFormat SlidingHourAcknowledgements VoluntaryAccountBudget AccountMetadataStore AccountStorageCleaner GeckoBrowserDownloads GeckoUploadStaging GuestFileLease; do files+=("$src/$n.java"); done
+files+=("$base/relay-tests/RelayResourceBoundsTest.java")
 javac -proc:none -encoding UTF-8 -d "$tmp" "${files[@]}"
 for n in "${tests[@]}"; do java -cp "$tmp" com.omnigate.integrated."${n}Test"; done
+java -cp "$tmp" com.omnigate.integrated.RelayResourceBoundsTest
 for phase in registry live restart; do
  java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.SpaceTest "$phase"
 done
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.ScopeTest
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.WindowScopeTest
+java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.R5Test
 java -cp "$tmp" ParseChanged "$here/changed.txt" "$src"
 unset PYTHONOPTIMIZE
 python3 "$base/tools/test_live_gecko_window_handoff.py"

@@ -23,6 +23,8 @@ final class GeckoPlaybackPermissions {
     private static final String CONTENT = PERMISSION + "$ContentPermission";
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private static final Map<Object, Prompt> prompts = new IdentityHashMap<>();
+    // UI-thread barrier from explicit confirmation through the read-back.
+    private static final Map<Scope,Object> revoking=new LinkedHashMap<>();
     private GeckoPlaybackPermissions() {}
 
     static Kind kind(int type) {
@@ -141,7 +143,8 @@ final class GeckoPlaybackPermissions {
                 finish(result, engine.ask);
                 return result;
             }
-            if (!requests.add(scope, new Request(result, permission))) finish(result, engine.ask);
+            if (revoking.containsKey(scope)||!requests.add(scope, new Request(result, permission)))
+                finish(result, engine.ask);
             else advance();
             return result;
         }
@@ -232,12 +235,22 @@ final class GeckoPlaybackPermissions {
             if (old != null && old.isShowing()) old.dismiss();
         }
 
+        private void revokePending(Scope scope) {
+            boolean wasVisible=scope.equals(visible);
+            if(wasVisible)dismiss();
+            for(Request r:requests.resolve(scope))finish(r.value,engine.ask);
+            if(wasVisible)UI.post(this::advance);
+        }
+
         private void cancel() {
             dismiss();
             for (Request r : requests.cancelAll()) finish(r.value, engine.ask);
         }
 
-        void rememberRegistration() { prompts.put(session, this); }
+        void rememberRegistration() {
+            Prompt prior=prompts.put(session,this);
+            if(prior!=null && prior!=this){prior.closed=true;prior.cancel();}
+        }
     }
 
     static void pageChanged(Object session) { pageChanged(session, null); }
@@ -321,41 +334,57 @@ final class GeckoPlaybackPermissions {
     }
 
     private static void revoke(Activity a, String provider, int slot, Scope scope) {
-        if (!owns(a, provider, slot, scope.profile)) return;
+        if (!owns(a, provider, slot, scope.profile)||revoking.containsKey(scope)) return;
+        Object ticket=new Object();
+        revoking.put(scope,ticket);
+        for(Prompt p:new ArrayList<>(prompts.values()))p.revokePending(scope);
+        Runnable timeout=()->{
+            if(revoking.remove(scope,ticket)&&owns(a,provider,slot,scope.profile))
+                toast(a,"撤销尚未确认，请重新查看此项");
+        };
+        UI.postDelayed(timeout,15000);
+        Runnable done=()->{revoking.remove(scope,ticket);UI.removeCallbacks(timeout);};
         try {
             Engine e = new Engine();
             Object storage = e.storage();
             Object result = e.getPermissions(storage, scope);
             e.read(result, list -> {
-                if (!owns(a, provider, slot, scope.profile)) return;
+                if(revoking.get(scope)!=ticket)return;
+                if(!owns(a,provider,slot,scope.profile)){done.run();return;}
                 try {
-                    for (Prompt p : new ArrayList<>(prompts.values()))
-                        if (scope.equals(p.visible)) p.cancel();
                     int updated = 0;
                     for (Object p : list) {
                         if (!scope.equals(e.scope(p, false)) || !e.sameRequestOrigin(p, scope) ||
                                 e.value(p) == e.ask) continue;
+                        if(!owns(a,provider,slot,scope.profile)){done.run();return;}
                         e.clear(storage, p); updated++;
                     }
-                    if (updated == 0) { toast(a, "此项已恢复为默认"); return; }
+                    if (updated == 0) { done.run();toast(a, "此项已恢复为默认"); return; }
                     // setPermission is asynchronous; re-read before claiming success.
                     Runnable pending = () -> {
+                        if(revoking.get(scope)!=ticket)return;
+                        done.run();
                         if (owns(a, provider, slot, scope.profile))
                             toast(a, "已提交撤销，暂未确认；请重新查看此项");
                     };
                     e.read(e.getPermissions(storage, scope), after -> {
-                        if (!owns(a, provider, slot, scope.profile)) return;
+                        if(revoking.get(scope)!=ticket)return;
+                        if (!owns(a, provider, slot, scope.profile)){done.run();return;}
                         try {
                             for (Object p : after) {
                                 if (scope.equals(e.scope(p, false)) && e.sameRequestOrigin(p, scope) &&
                                         e.value(p) != e.ask) { pending.run(); return; }
                             }
+                            done.run();
                             toast(a, "已撤销，本空间登录未清除");
                         } catch (Exception unsupported) { pending.run(); }
                     }, pending);
-                } catch (Exception error) { toast(a, "撤销未完成；未清除任何登录数据"); }
-            }, () -> toast(a, "读取权限失败，未进行撤销"));
-        } catch (Exception error) { toast(a, "无法提交撤销；未清除任何登录数据"); }
+                } catch (Exception error) { done.run();toast(a, "撤销未完成；未清除任何登录数据"); }
+            }, () -> {
+                if(revoking.get(scope)!=ticket)return;
+                done.run();toast(a, "读取权限失败，未进行撤销");
+            });
+        } catch (Exception error) { done.run();toast(a, "无法提交撤销；未清除任何登录数据"); }
     }
 
     private static void toast(Activity a, String text) {

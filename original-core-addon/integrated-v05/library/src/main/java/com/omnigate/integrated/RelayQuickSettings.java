@@ -27,7 +27,7 @@ public final class RelayQuickSettings {
         return v;
     }
     private static EditText edit(Activity a,String hint,boolean secret){
-        EditText v=new EditText(a);
+        EditText v=new AccountInput(a,()->!a.isFinishing()&&!a.isDestroyed());
         v.setSingleLine(true);v.setTextSize(14);v.setHint(hint);
         v.setInputType(InputType.TYPE_CLASS_TEXT|
             (secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:
@@ -71,8 +71,12 @@ public final class RelayQuickSettings {
                         .setPositiveButton("确认清除",(x,y)->{
                             GatewayApp.setTunnelEnabled(false);
                             RelayRuntime.stop();
-                            GatewayApp.setRelayKey("");
-                            GatewayApp.setRelayBaseUrl("");
+                            try{GatewayApp.saveRelayPair("","");}
+                            catch(RuntimeException failed){
+                                android.widget.Toast.makeText(a,"已停止连接，清除未确认，请重新检查",
+                                    android.widget.Toast.LENGTH_LONG).show();
+                                return;
+                            }
                             android.widget.Toast.makeText(a,
                                 "本机 Relay 配置已清除",android.widget.Toast.LENGTH_SHORT).show();
                         }).show())
@@ -89,8 +93,8 @@ public final class RelayQuickSettings {
                             (typed.isEmpty()&&GatewayApp.relayKey().length()<24)))
                             throw new IllegalArgumentException("relay_configuration_missing");
                         String previous=GatewayApp.relayBaseUrl();
-                        GatewayApp.setRelayBaseUrl(origin);
-                        if(!typed.isEmpty())GatewayApp.setRelayKey(typed);
+                        String prior=GatewayApp.relayKey();
+                        GatewayApp.saveRelayPair(origin,typed.isEmpty()?prior:typed);
                         if(enabled.isChecked())GatewayApp.setAutoStartEnabled(true);
                         GatewayApp.setTunnelEnabled(enabled.isChecked());
                         if(enabled.isChecked() && (!previous.equals(GatewayApp.relayBaseUrl())
@@ -101,7 +105,7 @@ public final class RelayQuickSettings {
                             "Relay 配置已保存",android.widget.Toast.LENGTH_SHORT).show();
                         dialog.dismiss();
                     }catch(RuntimeException error){
-                        url.setError("请输入有效的 HTTPS 根地址；如启用连接，还须配置配对密钥");
+                        url.setError("保存未确认，请检查 HTTPS 根地址和密钥。更换服务地址需配对新密钥");
                     }
                 });
             });

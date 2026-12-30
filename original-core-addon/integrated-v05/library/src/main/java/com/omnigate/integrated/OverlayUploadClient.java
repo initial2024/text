@@ -44,7 +44,7 @@ public final class OverlayUploadClient {
      * attachment may be displayed. Fail closed when evidence is incomplete.
      * No POST is ever retried.
      */
-    static String correlatedRecovery(String requestId,String baseline) {
+    static String correlatedRecovery(String requestId,String baseline,MainAccountRequestGuard.Binding binding) {
         if(baseline==null){
             recoveryStage="baseline_unavailable";return null;
         }
@@ -56,7 +56,7 @@ public final class OverlayUploadClient {
         while(android.os.SystemClock.uptimeMillis()<deadline){
             try {
                 JSONObject owner=OriginalCoreBridge.diagnoseActiveNativeOwner();
-                if(!owner.optBoolean("verified",false)){
+                if(binding==null||!binding.current()||!owner.optBoolean("verified",false)){
                     recoveryStage="active_native_driver_or_socket_mismatch";return null;
                 }
                 JSONObject page=OriginalCoreBridge.diagnoseVerifiedApiPage();
@@ -99,6 +99,10 @@ public final class OverlayUploadClient {
                         long quietMs=now-stableSince;
                         recoveryStage="awaiting_final_answer_quiet_"+quietMs+"ms";
                         if(stable>=3 && quietMs>=ANSWER_QUIET_MS){
+                            if(!requestId.equals(OriginalCoreBridge.diagnoseVerifiedApiPage()
+                                    .optString("attachmentRequestId",""))||!binding.current()){
+                                recoveryStage="attachment_owner_changed";return null;
+                            }
                             recoveryStage="verified_current_attachment_reply";
                             return answer;
                         }
@@ -117,15 +121,8 @@ public final class OverlayUploadClient {
 
     public static String start() {
         if (!SENDING.compareAndSet(false,true)) return "已有发送任务在进行，未重复提交";
-        byte[] bytes = OverlayAttachmentDraft.bytes();
-        final String file = OverlayAttachmentDraft.name();
-        final String mime = OverlayAttachmentDraft.mime();
-        final String question = OverlayAttachmentDraft.prompt();
         final String model = OriginalCoreBridge.activeProviderModel();
         final String requestId = UUID.randomUUID().toString();
-        if (bytes == null || file == null) {
-            SENDING.set(false); return "请先通过系统文件选择器选择文件";
-        }
         if (!LocalProxyRuntime.isListening() || !OriginalCoreBridge.isListening()) {
             SENDING.set(false); return "8787 或原核心 API 未监听，未提交";
         }
@@ -135,14 +132,19 @@ public final class OverlayUploadClient {
         if (model == null || model.isEmpty()) {
             SENDING.set(false); return "无法确认原版模型，会话未通过验收，未提交";
         }
-        // The website must be open and signed in; this can only be proven by
-        // the original bridge receiving a successful provider-side reply.
-        OverlayAttachmentDraft.setReply("");
-        OverlayAttachmentDraft.report("正在通过 " + model + " 的原版 V2 注入链路发送，等待网页回执…");
+        final MainAccountRequestGuard.Binding binding=MainAccountRequestGuard.bind(ProviderRiskScopes.fromModel(model));
+        if(binding==null){SENDING.set(false);return "当前原版会话归属不明，附件未提交";}
+        var submission=OverlayAttachmentDraft.snapshot(binding);
+        if(submission==null){
+            SENDING.set(false);return "请在当前会话重新选择并确认附件";
+        }
+        byte[] bytes=submission.bytes;
+        String file=submission.name,mime=submission.type,question=submission.question;
+        submission.report("正在等待原网页回执…");
         new Thread(() -> {
             HttpURLConnection conn = null;
             String baselineAnswer=null;
-            try {
+            try(var handoff=new MainAccountRequestGuard.Handoff(binding)) {
                 try {
                     baselineAnswer=OriginalCoreBridge.inspectVerifiedApiAnswer()
                         .optString("answer","");
@@ -170,6 +172,8 @@ public final class OverlayUploadClient {
                 conn=(HttpURLConnection)new URL(
                     "http://127.0.0.1:8787/v1/chat/completions").openConnection();
                 conn.setRequestMethod("POST");
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty(MainAccountRequestGuard.Handoff.HEADER,handoff.token);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(0);
                 // Avoid pooled stale HTTP/1.1 connections after an upstream
@@ -180,7 +184,13 @@ public final class OverlayUploadClient {
                 conn.setRequestProperty("Content-Type","application/json");
                 conn.setDoOutput(true);
                 conn.setFixedLengthStreamingMode(body.length);
-                try(OutputStream out=conn.getOutputStream()) {out.write(body);}
+                binding.requireCurrent();
+                if(!submission.current())return;
+                try(OutputStream out=conn.getOutputStream()) {
+                    binding.requireCurrent();
+                    if(!submission.current())return;
+                    out.write(body);
+                }
                 int code=conn.getResponseCode();
                 InputStream stream=code>=400 ? conn.getErrorStream() : conn.getInputStream();
                 ByteArrayOutputStream response=new ByteArrayOutputStream();
@@ -191,24 +201,24 @@ public final class OverlayUploadClient {
                             response.write(chunk,0,Math.min(n,16000-response.size()));
                     }
                 }
+                binding.requireCurrent();
+                if(!submission.current())return;
                 String raw=response.toString("UTF-8");
                 if(code==502 && raw.contains("no reply")) {
-                    String recovered=correlatedRecovery(requestId,baselineAnswer);
+                    String recovered=correlatedRecovery(requestId,baselineAnswer,binding);
                     if(recovered!=null){
-                        OverlayAttachmentDraft.setReply(recovered);
-                        OverlayTextClient.presentAttachmentReply(
-                            recovered,"原核心 HTTP 502；已验证关联，原状态仍为 502");
-                        OverlayAttachmentDraft.report(
+                        if(!submission.publish(recovered,"原核心 HTTP 502；已验证关联，原状态仍为 502"))return;
+                        submission.report(
                             "原核心 HTTP 502；已用本次附件 ID、新用户消息和稳定原生回答恢复"
                             +recovered.length()+" 字。API 状态仍为 502。回复摘录："+
                             recovered.substring(0,Math.min(recovered.length(),160)));
                     } else {
-                        OverlayAttachmentDraft.report(
+                        submission.report(
                             "原核心 HTTP 502，不能确认本轮回复（"+recoveryStage
                             +"）；未重复发送图片。");
                     }
                 } else if(code>=400) {
-                    OverlayAttachmentDraft.report("HTTP "+code+"：上游拒绝或未应答（未确认上传）。"+
+                    submission.report("HTTP "+code+"：上游拒绝或未应答（未确认上传）。"+
                         raw.substring(0,Math.min(raw.length(),180)));
                 } else {
                     JSONObject json=new JSONObject(raw);
@@ -219,13 +229,11 @@ public final class OverlayUploadClient {
                         if(msg!=null)responseText=msg.optString("content","");
                     }
                     if(responseText.isEmpty()) {
-                        OverlayAttachmentDraft.report("HTTP "+code+
+                        submission.report("HTTP "+code+
                             "：没有有效模型文本回复，附件未确认送达");
                     } else {
-                        OverlayAttachmentDraft.setReply(responseText);
-                        OverlayTextClient.presentAttachmentReply(
-                            responseText,"原生 HTTP "+code);
-                        OverlayAttachmentDraft.report("HTTP "+code+
+                        if(!submission.publish(responseText,"原生 HTTP "+code))return;
+                        submission.report("HTTP "+code+
                             "：收到模型回答 "+responseText.length()+" 字，请核对网页。");
                     }
                 }
@@ -234,17 +242,17 @@ public final class OverlayUploadClient {
                 // end of stream may occur AFTER the browser sent the image.
                 // A read-only recovery is valid only if the exact same
                 // request ID and finished reply can be proven.
-                String recovered=correlatedRecovery(requestId,baselineAnswer);
+                if(!submission.current()||!binding.current())return;
+                String recovered=correlatedRecovery(requestId,baselineAnswer,binding);
                 if(recovered!=null) {
-                    OverlayAttachmentDraft.setReply(recovered);
-                    OverlayTextClient.presentAttachmentReply(recovered,
-                        "连接中断但网页回答已验证；原 HTTP 未完成");
-                    OverlayAttachmentDraft.report(
+                    if(!submission.publish(recovered,
+                        "连接中断但网页回答已验证；原 HTTP 未完成"))return;
+                    submission.report(
                         "网络连接异常（"+e.getClass().getSimpleName()
                         +"），但已关联恢复本次图片的模型回复 "+recovered.length()
                         +" 字；原 HTTP 未完成，未重发。");
                 } else {
-                    OverlayAttachmentDraft.report(
+                    submission.report(
                         "附件连接异常："+e.getClass().getSimpleName()
                         +"；只读回复恢复未通过（"+recoveryStage
                         +"），未重复发送。");

@@ -155,6 +155,17 @@ public final class ScopeTest {
   rotateContext(c,P,0,a);
   denied(()->GeckoLiveWindowHandoff.verify(session,savedContextId(c,P,0)),"new slot cannot claim open page");
  }
+ static GeckoWindowScope attachWindow(GeckoSession session,BrowserSessionOwner owner,String id){
+  session.getSettings().id=id;
+  session.getSettings().mode=false;
+  var view=new org.mozilla.geckoview.GeckoView();
+  view.setSession(session);
+  var runtime=new org.mozilla.geckoview.GeckoRuntime();
+  if(!GeckoEmptyLoginStorage.install(runtime))throw new AssertionError("empty storage");
+  var scope=new GeckoWindowScope(owner,session,view,runtime);
+  scope.activate();
+  return scope;
+ }
  static void transfers()throws Exception{
   Host c=new Host();
   String a=contextId(c,P,0),b=contextId(c,P,1);
@@ -167,6 +178,7 @@ public final class ScopeTest {
   ok(guest.getAsBoolean(),"guest opened");
   GuestFileLease.finish(c,g);
   ok(!guest.getAsBoolean(),"guest ended");
+  attachWindow(session,gate,a);
   GeckoBrowserTransfers.attachFilePrompt(c,session,a,gate);
   var batch=stage(c,a);var sibling=stage(c,b);var second=stage(c,a);
   var good=prompt(session);
@@ -218,6 +230,7 @@ public final class ScopeTest {
   String id=contextId(c,P,0),other=contextId(c,P,1);
   var session=new GeckoSession();
   var gate=new BrowserSessionOwner(c,P,0,id,false,()->true);
+  attachWindow(session,gate,id);
   GeckoBrowserDownloads.attach(c,session,id,gate);
   File dir=GeckoBrowserDownloads.directory(c,id);
   byte[] sample=new byte[16385];

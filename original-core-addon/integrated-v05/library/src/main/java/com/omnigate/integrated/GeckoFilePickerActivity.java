@@ -18,11 +18,12 @@ public final class GeckoFilePickerActivity extends Activity {
     private static final long MAX_ITEM=64L*1024*1024;
     private static final long MAX_TOTAL=128L*1024*1024;
     private String token;
-    private boolean started,completed,staging;
+    private boolean started,completed,staging,resultReceived;
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         token=getIntent().getStringExtra(GeckoBrowserTransfers.TOKEN);
         if(token==null||!GeckoBrowserTransfers.isPending(token)){finish();return;}
+        if(state!=null&&state.getBoolean("result_received",false)){cancel();return;}
         started=state!=null&&state.getBoolean("started",false);
         if(started)return;
         started=true;
@@ -48,20 +49,26 @@ public final class GeckoFilePickerActivity extends Activity {
         }
     }
     @Override protected void onSaveInstanceState(Bundle out){
-        out.putBoolean("started",started);super.onSaveInstanceState(out);
+        out.putBoolean("started",started);
+        out.putBoolean("result_received",resultReceived);
+        super.onSaveInstanceState(out);
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request!=PICK)return;
+        if(request!=PICK||completed||resultReceived)return;
+        resultReceived=true;
+        if(!GeckoBrowserTransfers.isPending(token)){cancel();return;}
         if(result!=RESULT_OK||data==null){cancel();return;}
         try{
             ArrayList<Uri> chosen=new ArrayList<>();
             ClipData multi=data.getClipData();
             if(multi!=null){
+                if(!GeckoBrowserTransfers.permits(token,multi.getItemCount()))
+                    throw new IllegalArgumentException("file_count");
                 for(int i=0;i<multi.getItemCount();i++)
                     chosen.add(multi.getItemAt(i).getUri());
             }else if(data.getData()!=null)chosen.add(data.getData());
-            if(chosen.isEmpty()||chosen.size()>MAX_FILES||
+            if(!GeckoBrowserTransfers.permits(token,chosen.size())||chosen.size()>MAX_FILES||
                (chosen.size()>1&&!getIntent().getBooleanExtra(GeckoBrowserTransfers.MULTIPLE,false)))
                 throw new IllegalArgumentException("file_count");
             HashSet<Uri> distinct=new HashSet<>();
@@ -130,6 +137,8 @@ public final class GeckoFilePickerActivity extends Activity {
         staging=true;
         final String id=GeckoBrowserTransfers.pendingContextId(token);
         if(!AccountBrowserSlots.validSessionId(id)){
+            GeckoBrowserTransfers.finish(token,this,null);
+            completed=true;
             showFailure("FILE_PROMPT_EXPIRED");
             return;
         }
@@ -208,7 +217,7 @@ public final class GeckoFilePickerActivity extends Activity {
         finish();
     }
     @Override protected void onDestroy(){
-        if(isFinishing())cancelIfNeeded();
+        if(isFinishing()||resultReceived)cancelIfNeeded();
         super.onDestroy();
     }
     private void cancelIfNeeded(){

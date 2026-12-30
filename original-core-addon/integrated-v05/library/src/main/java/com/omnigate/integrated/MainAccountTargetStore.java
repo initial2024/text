@@ -19,12 +19,26 @@ final class MainAccountTargetStore {
     }
     private static final String NAME="omnigate_main_executor_target_v1";
     private MainAccountTargetStore(){}
+    // commit() may update the in-memory map even on failure. Never treat a
+    // failed cancellation as authorization to fall back to the legacy driver.
+    private static boolean uncertain;
+    private static long revision;
+    static synchronized long revision(){return revision;}
+    private static void save(SharedPreferences.Editor editor,String message){
+        revision++;
+        uncertain=true;
+        if(!editor.commit())throw new IllegalStateException(message);
+        uncertain=false;
+    }
     private static SharedPreferences pref(Context c){
         if(c==null)throw new IllegalStateException("app_context_missing");
         return c.getApplicationContext().getSharedPreferences(NAME,Context.MODE_PRIVATE);
     }
     static synchronized Target active(Context c){
+        if(uncertain)throw new IllegalStateException("main_target_storage_uncertain");
         SharedPreferences p=pref(c);
+        if(!p.contains("armed")&&(p.contains("provider")||p.contains("slot")||p.contains("context")))
+            throw new IllegalStateException("main_target_flag_missing");
         if(!p.getBoolean("armed",false))return null;
         String provider=p.getString("provider","");
         int slot=p.getInt("slot",-1);
@@ -32,23 +46,22 @@ final class MainAccountTargetStore {
         if(!AccountBrowserSlots.nativeExecutorSupported(provider)||
             slot<0||slot>=AccountBrowserStore.count(c,provider)||
             !AccountBrowserSlots.validContextId(context)||
-            !context.equals(AccountBrowserStore.contextId(c,provider,slot)))
+            !AccountBrowserStore.owns(c,provider,slot,context))
             throw new IllegalStateException("main_target_state_invalid");
         return new Target(provider,slot,context);
     }
     static synchronized Target request(Context c,String provider,int slot){
         if(!AccountBrowserSlots.nativeExecutorSupported(provider))
             throw new IllegalArgumentException("provider");
-        String context=AccountBrowserStore.contextId(c,provider,slot);
-        if(!pref(c).edit().putString("provider",provider)
+        String context=AccountBrowserStore.savedContextId(c,provider,slot);
+        if(context==null)throw new IllegalStateException("main_target_unregistered");
+        save(pref(c).edit().putString("provider",provider)
             .putInt("slot",slot).putString("context",context)
-            .putBoolean("armed",true).commit())
-            throw new IllegalStateException("main_target_write_failed");
+            .putBoolean("armed",true),"main_target_write_failed");
         return new Target(provider,slot,context);
     }
     static synchronized void cancel(Context c){
-        if(!pref(c).edit().putBoolean("armed",false).commit())
-            throw new IllegalStateException("main_target_cancel_failed");
+        save(pref(c).edit().putBoolean("armed",false),"main_target_cancel_failed");
     }
 
     /**

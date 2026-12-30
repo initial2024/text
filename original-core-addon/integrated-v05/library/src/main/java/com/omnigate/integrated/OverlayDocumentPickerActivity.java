@@ -13,11 +13,15 @@ import java.io.InputStream;
 public final class OverlayDocumentPickerActivity extends Activity {
     private static final int PICK = 940;
     private static final int LIMIT = 8 * 1024 * 1024;
-    private boolean started;
+    static final String TOKEN="omnigate.overlay.picker";
+    private String token;
+    private boolean started,received;
 
     @Override protected void onCreate(Bundle state) {
         setTheme(android.R.style.Theme_Translucent_NoTitleBar);
         super.onCreate(state);
+        token=getIntent().getStringExtra(TOKEN);
+        if(!OverlayAttachmentDraft.validPick(token)){finish();return;}
         started = state != null && state.getBoolean("started", false);
         if (started) return;
         started = true;
@@ -28,9 +32,14 @@ public final class OverlayDocumentPickerActivity extends Activity {
             pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivityForResult(pick, PICK);
         } catch (RuntimeException e) {
-            OverlayAttachmentDraft.report("无法打开系统文件选择器：" + e.getClass().getSimpleName());
+            OverlayAttachmentDraft.cancelPick(token,"无法打开系统文件选择器：" + e.getClass().getSimpleName());
             finish();
         }
+    }
+
+    @Override protected void onDestroy(){
+        if(isFinishing())OverlayAttachmentDraft.cancelPick(token,"文件选择已结束");
+        super.onDestroy();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -40,14 +49,21 @@ public final class OverlayDocumentPickerActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK) return;
+        if(request!=PICK||received)return;
+        received=true;
+        if(!OverlayAttachmentDraft.validPick(token)){finish();return;}
         if (result != RESULT_OK || data == null || data.getData() == null) {
-            OverlayAttachmentDraft.report("已取消选择；不会发送文件");
+            OverlayAttachmentDraft.cancelPick(token,"已取消选择；不会发送文件");
             finish();
             return;
         }
         Uri uri = data.getData();
-        final String mime = getContentResolver().getType(uri);
+        if(!"content".equals(uri.getScheme())){
+            OverlayAttachmentDraft.cancelPick(token,"文件来源无效");finish();return;
+        }
+        final String mime;
+        try{mime=getContentResolver().getType(uri);}
+        catch(RuntimeException denied){OverlayAttachmentDraft.cancelPick(token,"无法读取文件类型");finish();return;}
         String name = "attachment";
         try (Cursor c = getContentResolver().query(uri,
                 new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
@@ -57,7 +73,7 @@ public final class OverlayDocumentPickerActivity extends Activity {
                 if (n >= 0 && !c.isNull(n)) name = c.getString(n);
                 int sz = c.getColumnIndex(OpenableColumns.SIZE);
                 if (sz >= 0 && !c.isNull(sz) && c.getLong(sz)>LIMIT) {
-                    OverlayAttachmentDraft.report("文件超过 8 MiB，未读取或发送");
+                    OverlayAttachmentDraft.cancelPick(token,"文件超过 8 MiB，未读取或发送");
                     finish(); return;
                 }
             }
@@ -74,9 +90,13 @@ public final class OverlayDocumentPickerActivity extends Activity {
                     if (bytes.size() + count > LIMIT) throw new java.io.IOException("文件超过 8 MiB");
                     bytes.write(buf,0,count);
                 }
-                OverlayAttachmentDraft.select(bytes.toByteArray(),fileName,mime);
+                byte[] selected=bytes.toByteArray();
+                try{
+                    if(!OverlayAttachmentDraft.select(token,selected,fileName,mime))
+                        OverlayAttachmentDraft.cancelPick(token,"会话已变化，未接受文件");
+                }finally{java.util.Arrays.fill(selected,(byte)0);}
             } catch (Exception e) {
-                OverlayAttachmentDraft.report("读取失败：" + e.getClass().getSimpleName());
+                OverlayAttachmentDraft.cancelPick(token,"读取失败：" + e.getClass().getSimpleName());
             }
             runOnUiThread(this::finish);
         },"omnigate-file-read").start();

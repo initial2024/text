@@ -217,6 +217,9 @@ public final class OriginalCoreBridge {
      * because its isRunning flag is true or its port responds to TCP.
      */
     private static Object verifiedApiDriver() throws Exception {
+        return verifiedEndpoint().driver;
+    }
+    static NativeGeckoContextInspector.Endpoint verifiedEndpoint() throws Exception {
         JSONObject route = diagnoseActiveNativeOwner();
         if (!route.optBoolean("verified", false))
             throw new IllegalStateException("native_runtime_owner_not_verified");
@@ -241,15 +244,25 @@ public final class OriginalCoreBridge {
             throw new IllegalStateException("verified_owner_runtime_lost");
         Field serverDriver=server.getClass().getDeclaredField("driver");
         serverDriver.setAccessible(true);
-        if(serverDriver.get(server)!=driver)
+        Field socketField=server.getClass().getDeclaredField("serverSocket");
+        socketField.setAccessible(true);
+        Object socket=socketField.get(server);
+        Field serverProvider=server.getClass().getDeclaredField("provider");
+        Field driverProvider=driver.getClass().getDeclaredField("provider");
+        serverProvider.setAccessible(true);driverProvider.setAccessible(true);
+        if(serverDriver.get(server)!=driver||serverProvider.get(server)==null||
+                serverProvider.get(server)!=driverProvider.get(driver))
             throw new IllegalStateException("verified_owner_driver_changed");
         // Re-check the *actual* owner after reflection. If ownership
         // changed between snapshots, never read another session's answer.
         JSONObject refreshed=diagnoseActiveNativeOwner();
         if(!refreshed.optBoolean("verified",false)
-            || !kind.equals(refreshed.optString("ownerKind","")))
+            || !kind.equals(refreshed.optString("ownerKind",""))
+            || host!=("main".equals(kind)?originalMain.get():OmniGateComponentFactory.capturedOverlay())
+            || socket==null||socketField.get(server)!=socket
+            || serverField.get(host)!=server||driverField.get(host)!=driver||serverDriver.get(server)!=driver)
             throw new IllegalStateException("native_owner_changed_during_read");
-        return driver;
+        return new NativeGeckoContextInspector.Endpoint(host,server,driver,socket);
     }
 
     /**

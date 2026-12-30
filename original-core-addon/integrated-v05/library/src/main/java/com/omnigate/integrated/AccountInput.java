@@ -16,6 +16,33 @@ final class AccountInput extends EditText {
             view.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
     }
 
+    static android.content.ClipData sensitiveClip(String label,CharSequence value){
+        android.content.ClipData clip=android.content.ClipData.newPlainText(label,value);
+        android.os.PersistableBundle flags=new android.os.PersistableBundle();
+        flags.putBoolean("android.content.extra.IS_SENSITIVE",true);
+        clip.getDescription().setExtras(flags);
+        return clip;
+    }
+
+    static BooleanSupplier slotOwner(android.app.Activity a,String provider,int slot){
+        try{
+            String expected=AccountBrowserStore.savedContextId(a,provider,slot);
+            return ()->{
+                try{
+                    return !a.isFinishing()&&!a.isDestroyed()&&slot>=0&&slot<AccountBrowserStore.count(a,provider)&&
+                        java.util.Objects.equals(expected,AccountBrowserStore.savedContextId(a,provider,slot));
+                }catch(RuntimeException invalid){return false;}
+            };
+        }catch(RuntimeException invalid){return ()->false;}
+    }
+
+    @Override public android.view.inputmethod.InputConnection onCreateInputConnection(EditorInfo info){
+        if(!current())return null;
+        android.view.inputmethod.InputConnection connection=super.onCreateInputConnection(info);
+        info.imeOptions|=EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+        return connection;
+    }
+
     AccountInput(Context context,BooleanSupplier owner){
         super(context);
         this.owner=owner;

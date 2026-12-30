@@ -42,6 +42,7 @@ final class GeckoBrowserTransfers {
         final BooleanSupplier ownerCurrent;
         final String contextId;
         final String token=UUID.randomUUID().toString();
+        boolean multiple;
         final AtomicBoolean settled=new AtomicBoolean();
         Pending(Object s,Object p,Object r,String id,BooleanSupplier gate){
             session=s;prompt=p;result=r;contextId=id;ownerCurrent=gate;
@@ -78,7 +79,8 @@ final class GeckoBrowserTransfers {
                         // An optional full-page owner can offer its own local
                         // user-confirmed save; guests and overlays remain denied.
                         if(args!=null&&args.length>=2&&args[0]==ownedSession&&
-                            localSaveOffer!=null&&ownerCurrent.getAsBoolean()){
+                            localSaveOffer!=null&&ownerCurrent.getAsBoolean()&&
+                            GeckoWindowScope.transfer(ownedSession,contextId,o,"getPromptDelegate").getAsBoolean()){
                             try{localSaveOffer.accept(args[1]);}
                             catch(RuntimeException rejected){/* fail closed */}
                         }
@@ -103,9 +105,11 @@ final class GeckoBrowserTransfers {
                     if(!"onFilePrompt".equals(m.getName())||args==null||args.length<2)
                         return null;
                     Object s=args[0],p=args[1];
-                    if(s!=ownedSession||!ownerCurrent.getAsBoolean()||!uploadEnabled(s))
-                        return immediateDismiss(p);
-                    return launchPicker(context,s,p,contextId,ownerCurrent);
+                    if(s!=ownedSession)return immediateDismiss(p);
+                    BooleanSupplier page=GeckoWindowScope.transfer(s,contextId,o,"getPromptDelegate");
+                    BooleanSupplier allowed=()->page.getAsBoolean()&&ownerCurrent.getAsBoolean()&&uploadEnabled(s);
+                    if(!allowed.getAsBoolean())return immediateDismiss(p);
+                    return launchPicker(context,s,p,contextId,allowed);
                 });
             ownedSession.getClass().getMethod("setPromptDelegate",promptDelegate)
                 .invoke(ownedSession,proxy);
@@ -153,13 +157,15 @@ final class GeckoBrowserTransfers {
             int requested=((Number)prompt.getClass().getField("type").get(prompt)).intValue();
             int multi=type.getField("MULTIPLE").getInt(null);
             int folder=type.getField("FOLDER").getInt(null);
-            if(requested==folder) {
+            int single=type.getField("SINGLE").getInt(null);
+            if(requested==folder||(requested!=single&&requested!=multi)) {
                 settle(item,null,context,false);
                 return r; // Folder recursion is not safe to emulate as files.
             }
             Intent i=new Intent(context,GeckoFilePickerActivity.class);
             i.putExtra(TOKEN,item.token);
-            i.putExtra(MULTIPLE,requested==multi);
+            item.multiple=requested==multi;
+            i.putExtra(MULTIPLE,item.multiple);
             Object mime=prompt.getClass().getField("mimeTypes").get(prompt);
             if(mime instanceof String[])i.putExtra(MIMES,(String[])mime);
             if(!(context instanceof Activity))i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -169,6 +175,12 @@ final class GeckoBrowserTransfers {
             settle(item,null,context,false);
         }
         return r;
+    }
+    static boolean permits(String token,int count){
+        synchronized(LOCK){
+            return pending!=null&&pending.token.equals(token)&&!pending.settled.get()&&
+                count>=1&&count<=(pending.multiple?8:1);
+        }
     }
     static boolean isPending(String token){return pendingContextId(token)!=null;}
     // Worker-side check only consults pending state, never a window or the
@@ -199,6 +211,7 @@ final class GeckoBrowserTransfers {
         }
         if(target==null)return "FILE_PROMPT_EXPIRED";
         if(selected!=null&&selected.length>0){
+            if(!permits(token,selected.length))return settle(target,null,c,false);
             // Gecko's FilePrompt must receive only a verified app-private
             // file:// batch, never an unresolvable SAF content:// URI.
             for(Uri uri:selected){

@@ -56,7 +56,7 @@ final class AccountManagerUi {
             shell.setBackgroundColor(0xFF0B1024);
             add(shell,text("独立账号管理",22,Color.WHITE),2);
             add(shell,text("本机名称、备注及人工额度标记 · 不会因额度到期自动切换或发送消息",12,0xFFBEC8E1),7);
-            search=new EditText(host);
+            search=new AccountInput(host,dialog::isShowing);
             search.setSingleLine(true);
             search.setTextSize(14);
             search.setHint("搜索账号名称 / 备注 / 服务商");
@@ -69,7 +69,7 @@ final class AccountManagerUi {
             statusFilter=spinner(new String[]{"全部额度状态","未标记","已标记"});
             filters.addView(providerFilter,new LinearLayout.LayoutParams(0,dp(47),1.1f));
             filters.addView(statusFilter,new LinearLayout.LayoutParams(0,dp(47),1f));
-            accountTagFilter=new EditText(host);
+            accountTagFilter=new AccountInput(host,dialog::isShowing);
             accountTagFilter.setSingleLine(true);
             accountTagFilter.setTextSize(13);
             accountTagFilter.setHint("按账号标签筛选（例如：主力；留空=全部）");
@@ -126,7 +126,15 @@ final class AccountManagerUi {
         private String key(String provider,int slot){return provider+"#"+slot;}
         private final class Target {
             final String provider;final int slot;
-            Target(String provider,int slot){this.provider=provider;this.slot=slot;}
+            final java.util.function.BooleanSupplier current;
+            Target(String provider,int slot){
+                this.provider=provider;this.slot=slot;
+                current=AccountInput.slotOwner(host,provider,slot);
+            }
+            boolean check(){
+                if(current.getAsBoolean())return true;
+                toast("空间登记已变化，请重新打开");return false;
+            }
             String key(){return Panel.this.key(provider,slot);}
             String description(){return AccountMetadataStore.name(host,provider,slot)+" · "+provider;}
         }
@@ -292,9 +300,11 @@ final class AccountManagerUi {
                 return;
             }
             action(links,"打开网页",()->{
+                if(!target.check())return;
                 dialog.dismiss();IsolatedGeckoBrowser.show(host,provider,slot);
             });
             action(links,"悬浮窗",()->{
+                if(!target.check())return;
                 dialog.dismiss();ClaudeFloatingOverlay.show(host,provider,slot);
             });
             add(rows,block,7);
@@ -303,7 +313,9 @@ final class AccountManagerUi {
             LinearLayout form=new LinearLayout(host);
             form.setPadding(dp(13),dp(8),dp(13),dp(8));
             form.setOrientation(LinearLayout.VERTICAL);
-            EditText name=new EditText(host),note=new EditText(host),tags=new EditText(host);
+            if(!target.check())return;
+            AccountInput name=new AccountInput(host,target.current),note=new AccountInput(host,target.current),
+                tags=new AccountInput(host,target.current);
             name.setSingleLine(true);name.setTextColor(Color.WHITE);
             name.setHint("自定义账号名（最多28字）");name.setHintTextColor(0xFFB0BDE0);
             name.setText(AccountMetadataStore.name(host,target.provider,target.slot));
@@ -319,6 +331,7 @@ final class AccountManagerUi {
             new AlertDialog.Builder(host).setTitle("编辑 "+target.description())
                 .setView(form).setNegativeButton("取消",null)
                 .setPositiveButton("保存",(d,w)->{
+                    if(!target.check())return;
                     try{AccountMetadataStore.setAccountInfo(host,target.provider,target.slot,
                         name.getText().toString(),note.getText().toString(),
                         tags.getText().toString());
@@ -360,6 +373,7 @@ final class AccountManagerUi {
                 .show();
         }
         private void mark(Target target){
+            if(!target.check())return;
             AccountMetadataStore.QuotaPreset[] presets=AccountMetadataStore.quotaPresets(host);
             String[] choices=new String[presets.length+2];
             for(int i=0;i<presets.length;i++)choices[i]=presets[i].title();
@@ -371,6 +385,7 @@ final class AccountManagerUi {
                 // when setMessage() and setItems() are combined. Keep a visible
                 // title and an actual selectable list of duration/status pairs.
                 .setItems(choices,(d,index)->{
+                    if(!target.check())return;
                     if(index<presets.length){
                         AccountMetadataStore.QuotaPreset preset=presets[index];
                         try{
@@ -393,7 +408,8 @@ final class AccountManagerUi {
             form.setOrientation(LinearLayout.VERTICAL);
             form.setPadding(dp(15),dp(8),dp(15),dp(8));
             add(form,text("状态名称（不是账号标签）",13,0xFFBFCDF0),2);
-            EditText label=new EditText(host);
+            java.util.function.BooleanSupplier valid=target==null?dialog::isShowing:target.current;
+            EditText label=new AccountInput(host,valid);
             label.setSingleLine(true);
             label.setTextColor(Color.WHITE);
             label.setHintTextColor(0xFF9CAFCB);
@@ -409,7 +425,7 @@ final class AccountManagerUi {
             });
             duration.setSelection(3);
             add(form,duration,4);
-            EditText customHours=new EditText(host);
+            EditText customHours=new AccountInput(host,valid);
             customHours.setSingleLine(true);
             customHours.setInputType(InputType.TYPE_CLASS_NUMBER);
             customHours.setTextColor(Color.WHITE);
@@ -452,6 +468,7 @@ final class AccountManagerUi {
                         if(hours<0||hours>72)
                             throw new IllegalArgumentException("invalid_hours");
                         String name=label.getText().toString().trim();
+                        if(target!=null&&!target.check())return;
                         if(saveOnly){
                             AccountMetadataStore.saveQuotaPreset(host,name,hours);
                         }else{

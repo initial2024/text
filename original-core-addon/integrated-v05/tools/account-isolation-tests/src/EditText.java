@@ -8,6 +8,9 @@ public class EditText extends android.view.View {
  public String value="";
  public Runnable onAction=()->{};
  public EditText(android.content.Context context){}
+ public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo info){
+  info.imeOptions=ime;return new android.view.inputmethod.InputConnection(){};
+ }
  public void setSaveEnabled(boolean v){save=v;}
  public void setFreezesText(boolean v){freeze=v;}
  public void setImportantForAutofill(int v){autofill=v;}
