@@ -8,6 +8,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 from server import Lab
+from device_report import validate_probe
 
 NAMES = ("cookie", "localStorage", "indexedDB", "cacheStorage", "registration", "controller", "message", "httpCache")
 # Do not intercept page requests with Playwright routing. Routing disables
@@ -60,6 +61,7 @@ def exercise(lab, firefox, profiles):
         page.click("#" + action)
         page.locator("#report:not(:empty)").wait_for(state="attached", timeout=55000)
         result = json.loads(page.locator("#report").text_content())
+        verdict = validate_probe(result, role, action)
         rows = result["rows"]
         status = "OK" if expected in {"MATCH", "EMPTY"} else "REFUSED" if action == "seed" else "CHECK"
         counts = result["counts"]
@@ -71,6 +73,8 @@ def exercise(lab, firefox, profiles):
             print("RESTART HTTP CACHE MISS — persistence not demonstrated", role, flush=True)
             observations.extend(rows)
             return
+        if expected in {"EMPTY", "MATCH"} and verdict != "PASS":
+            raise AssertionError("positive probe evidence missing at " + step)
         if delta != required:
             raise AssertionError("HTTP cache control failed at " + step)
         if (result["action"] != action or result["role"] != role or result["status"] != status

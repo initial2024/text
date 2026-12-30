@@ -21,6 +21,7 @@ java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.ScopeTest
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.WindowScopeTest
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.R5Test
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.R51Test
+java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.R52ProcessTest
 java -cp "$tmp" ParseChanged "$here/changed.txt" "$src"
 unset PYTHONOPTIMIZE
 python3 "$base/tools/test_live_gecko_window_handoff.py"

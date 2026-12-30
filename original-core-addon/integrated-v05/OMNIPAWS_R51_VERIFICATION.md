@@ -1,5 +1,7 @@
 # OmniPaws R5.1 验证与复测
 
+后续版本、签名、依赖和设备报告入口见 [R5.2 发布前源码验收](OMNIPAWS_R52_RELEASE_PREFLIGHT.md)。
+
 本轮从 R5 `b9d1889cb67ec7ec5ac09cfee67d689dff04ab0f` 继续，按 [QA 指引 Q 节](../../QA_AGENT.md) 做源码验收。[R5 的账号与存储说明](OMNIPAWS_R5_ACCOUNT_ISOLATION.md) 仍适用。本轮保留原生执行入口、账号登记、登录数据、contextId、目录、进程和签名。生产代码只改动下表五个类。
 
 ## R5 上复现的问题

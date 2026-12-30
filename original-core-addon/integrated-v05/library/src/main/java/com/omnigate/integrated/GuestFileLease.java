@@ -10,11 +10,14 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
+import java.util.HashSet;
 
 /** Only new, exclusively marked guest files are eligible for crash recovery.
  * No account directories, shared Gecko profiles or exported files are enumerated. */
 final class GuestFileLease {
     private static final HashMap<String,FileChannel> live=new HashMap<>();
+    // A cleanup reservation excludes competing workers without authorizing a session.
+    private static final HashSet<String> cleaning=new HashSet<>();
     private GuestFileLease(){}
     private static File folder(Context c)throws IOException{
         File dir=new File(c.getNoBackupFilesDir(),"guest-leases-v1");
@@ -45,13 +48,13 @@ final class GuestFileLease {
     }
     private static synchronized FileChannel reserve(File file)throws IOException{
         String id=file.getName();
-        if(!AccountBrowserSlots.isGuestId(id)||live.containsKey(id)||
+        if(!AccountBrowserSlots.isGuestId(id)||live.containsKey(id)||cleaning.contains(id)||
             !Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)||file.length()!=0)return null;
         FileChannel channel=FileChannel.open(file.toPath(),StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
         try{
             FileLock lock=channel.tryLock();
             if(lock!=null && file.isFile()){
-                live.put(id,channel);
+                cleaning.add(id);
                 return channel;
             }
         }catch(IOException|RuntimeException error){channel.close();throw error;}
@@ -60,11 +63,18 @@ final class GuestFileLease {
     }
     static synchronized boolean active(String id){
         return AccountBrowserSlots.isGuestId(id)&&live.containsKey(id)&&
-            !GeckoUploadStaging.retired(id);
+            !cleaning.contains(id)&&!GeckoUploadStaging.retired(id);
     }
-    private static synchronized void release(String id){
-        FileChannel channel=live.remove(id);
-        if(channel!=null)try{channel.close();}catch(IOException ignored){}
+    private static synchronized FileChannel claimFinish(String id){
+        FileChannel channel=live.get(id);
+        return channel!=null&&cleaning.add(id)?channel:null;
+    }
+    private static synchronized void release(String id,FileChannel channel){
+        try{channel.close();}catch(IOException ignored){}
+        finally{
+            live.remove(id,channel);
+            cleaning.remove(id);
+        }
     }
     private static void checkRoot(File root)throws IOException{
         if(Files.isSymbolicLink(root.toPath()))throw new IOException("unsafe_guest_root");
@@ -85,9 +95,10 @@ final class GuestFileLease {
             if(leases==null)return;
             for(File lease:leases){
                 try{
-                    if(reserve(lease)==null)continue;
+                    FileChannel channel=reserve(lease);
+                    if(channel==null)continue;
                     try{cleanFiles(c,lease.getName());}
-                    finally{release(lease.getName());}
+                    finally{release(lease.getName(),channel);}
                 }catch(IOException|RuntimeException e){Log.w("OmniPawsGuest","cleanup_pending");}
             }
         }catch(IOException|RuntimeException e){Log.w("OmniPawsGuest","lease_storage_unavailable");}
@@ -99,6 +110,8 @@ final class GuestFileLease {
     }
     static void finish(Context app,String id){
         if(!AccountBrowserSlots.isGuestId(id))return;
+        FileChannel channel=claimFinish(id);
+        if(channel==null)return;
         try{
             for(int i=0;i<2;i++){
                 try{cleanFiles(app,id);return;}
@@ -109,6 +122,6 @@ final class GuestFileLease {
                     }else Log.w("OmniPawsGuest","cleanup_pending");
                 }
             }
-        }finally{release(id);}
+        }finally{release(id,channel);}
     }
 }
