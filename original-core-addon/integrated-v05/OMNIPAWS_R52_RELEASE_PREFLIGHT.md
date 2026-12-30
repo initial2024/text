@@ -12,7 +12,7 @@
 | 构建依赖 | 兼容库 AGP 8.7.3、compileSdk 35、minSdk 26、Java 17、OkHttp 4.12.0，AndroidX Core 1.13.1 为 compileOnly。仓库工作流声明 Gradle 8.10.2。本次用 JDK 21、Android SDK Platform 35 revision 2、Okio 3.6.0、Kotlin 标准库 1.9.10、测试用 JVM JSON 20240303。读取七个本地 JAR，核对关键类、归档完整性及 SHA-256，并比对 SDK ZIP 和 AndroidX AAR 中的字节。 |
 | DEX 依赖边界 | 冻结原包 AndroidX Core 元数据为 1.18.0，`CoreComponentFactory` 定义在 classes.dex，Kotlin `Intrinsics` 在 classes2.dex，GeckoRuntime 在 classes3.dex。代表性 OkHttpClient 和 Okio Buffer 类在原包 DEX 类定义中未找到。实际合并仍须审计依赖闭包、ABI、重复类、资源和签名。可选 ML Kit 使用单独的依赖闭包。 |
 
-公开签名配置和包名记录来自 [签名策略](../SIGNING_POLICY.md)、[私有兼容线交接](OGTRANSLATE12_OFFLINE_MODEL_AND_APP_LOCALE_HANDOFF.md) 及 [Gradle 配置](library/build.gradle)。兼容层的 SDK 35 编译与冻结 APK 的 manifest compileSdk 36 是两个已核对的输入。本次已验证 SDK Java 编译并复核已有的独立 DEX。完整 Gradle 解析、合并 manifest、最终 DEX 和候选包签名待独立发布验收。
+公开签名配置和包名记录来自 [签名策略](../SIGNING_POLICY.md)、[私有兼容线交接](OGTRANSLATE12_OFFLINE_MODEL_AND_APP_LOCALE_HANDOFF.md) 及 [Gradle 配置](library/build.gradle)。兼容层的 SDK 35 编译与冻结 APK 的 manifest compileSdk 36 是两个已核对的输入。本次已验证 SDK Java 编译并复核已有的独立 DEX。三个 release 配置的 Gradle 解析结果见下文。合并 manifest、最终 DEX 和候选包签名待独立发布验收。
 
 源码门禁核对暂存区和工作树中 24 个受保护路径及工作流目录，以及访客类中五处原目录构造。账号空间登记、历史使用标记、账号标签、下载状态、上传暂存、私有下载、访客标记和密码库仍分别使用原有名称及路径。门禁报告源码差异和本地 JAR 校验结果。
 
@@ -50,9 +50,38 @@ python3 -B "$tests/dex_preflight.py" --host "$HOST" --candidate "$CANDIDATE" \
 | 编译输入 | Core 1.13.1 为非传递 `compileOnly`。它有 851/873 个类名已存在于宿主，Kotlin 1.9.10 为 958/966，OkHttp 4.12.0 为 317/317，Okio JVM 3.6.0 为 107/107。这里统计 JAR 条目，独立 DEX 按实际定义计数。 |
 | 候选与安装状态 | 未提供候选包。以 1055 同时作两侧输入，因版本未增加被拒绝。冻结原包作宿主时未通过 apksigner。1062 仅有历史审计记录。以上均不能确定设备安装版本或下一版本号。 |
 
+### Gradle 离线依赖验收
+
+在 `82ea947` 的构建配置上，用 [Gradle 8.10.2](https://services.gradle.org/distributions/gradle-8.10.2-bin.zip.sha256)、AGP 8.7.3、Java 21 和 Android SDK 35 重新解析。Gradle 发行包 SHA-256 为 `31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26`。首次用独立缓存读取官方仓库，随后离线复测。下面三个配置共 76 条制品记录，跨配置去重后为 64 个制品。对照文件名、坐标、字节数及 SHA-256，两次结果一致。
+
+| 配置 | 记录 / 不同制品 | 版本选择 |
+| --- | --- | --- |
+| library releaseCompileClasspath | 8 / 8 | 非传递 Core 1.13.1 加下行七个制品 |
+| library releaseRuntimeClasspath | 7 / 7 | 无 AndroidX Core。OkHttp 4.12.0、Okio JVM 3.6.0、Kotlin stdlib 1.9.10。stdlib-jdk8 在 1.8.21 与 1.9.10 之间选择 1.9.10。 |
+| offline-translation releaseRuntimeClasspath | 61 / 57 | ML Kit Translate 17.0.3 引入 Core 1.9.0、OkHttp 3.0.0、Okio 1.6.0，选用 Kotlin stdlib 1.7.10。Core、fragment、lifecycle-livedata-core、lifecycle-viewmodel 各有两条内容相同的记录。 |
+
+从仓库根目录执行。使用事先核验的 Gradle、完整的隔离缓存和 SDK。脚本只在显式传入 `-I` 时生效，检查三个 release 配置的外部制品，不执行 assemble 或翻译模块导出任务。
+
+```bash
+module=original-core-addon/integrated-v05
+init="$PWD/$module/tools/account-isolation-tests/gradle_preflight.gradle"
+gradle --offline --no-daemon --console=plain -Pandroid.builder.sdkDownload=false \
+  -p "$module" -I "$init" :library:dependencies :offline-translation:dependencies
+# 按需单独追踪选择原因，替换配置名和依赖名
+gradle --offline --no-daemon -Pandroid.builder.sdkDownload=false -p "$module" \
+  :library:dependencyInsight --configuration releaseRuntimeClasspath \
+  --dependency org.jetbrains.kotlin:kotlin-stdlib-jdk8
+```
+
+验收要求退出 0、三个配置各出现一条 `R52_ARTIFACTS_OK`、没有 `FAILED` 或未解析依赖。脚本对每个配置保留重复记录，按字典序排列每条 `坐标 文件名 字节数 SHA-256`，以 UTF-8 和每行一个 LF 计算总哈希。变化时必须复核来源和版本选择。仅凭 `dependencies` 命令退出 0 无法排除解析失败。离线临时副本将 Core 改为运行时依赖、将 OkHttp 改为不存在的坐标，均被拒绝。
+
+两个模块的运行期 JAR 和 AAR 内共有 999 个同名类，其中 32 个来自相同的 `org.jetbrains:annotations:13.0`。兼容库 1,422 个依赖类名中有 1,414 个出现在保存的 1055 宿主，未匹配的 8 个来自 Kotlin 标准库。可选模块 6,540 个外部类名全部已出现，统计不含适配器。不要把两个独立解析结果直接拼接或重复捆绑。类名比较无法确认运行时缺类、成员兼容性或最终 DEX 重复。
+
+`dex_preflight.py` 只读取本地文件，它的 `gradle_resolution` 未验证项需结合独立的 Gradle 报告判断。本次未核验所有构建插件的来源链、测试配置或最终候选包。
+
 ### 发布前仍需完成
 
-1. 本次未找到 Gradle 可执行文件、Wrapper 或模块缓存。待具备完整可信缓存时，在兼容库目录用 Gradle 8.10.2、AGP 8.7.3 离线检查 `:library:dependencies` 的 `releaseCompileClasspath` 和 `releaseRuntimeClasspath`，以及可选 `:offline-translation:dependencies` 的 `releaseRuntimeClasspath`。用 `dependencyInsight` 追踪版本选择与来源，逐项核对实际制品及传递依赖。报告含 `FAILED` 或未解析项都须停止。禁止通过再次捆绑宿主已有的库处理缺项。
+1. 针对实际候选的构建输入复核依赖报告。任何模块、制品、版本或范围变更都需要重新检查最终组合。
 2. 有完整候选包后，核验最终合并的 manifest、所有 DEX、完整依赖与类成员引用、资源、原生 ABI、对齐和签名。静态检查只抽查关键类，无法证明构建所用源码、完整链接关系或升级兼容性。
 3. 在授权的独立合成设备上重新确认**实际安装**的包名、版本和证书，再按下文执行覆盖升级与数据保留验收。任何不一致都应保留现场，禁止卸载、降级、清理或换签。
 

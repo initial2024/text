@@ -1,0 +1,59 @@
+// Explicit, offline R5.2 verification only. Never applied by the build.
+import java.security.MessageDigest
+
+def tasksAllowed = [':library:dependencies', ':offline-translation:dependencies']
+if (!gradle.startParameter.offline || gradle.gradleVersion != '8.10.2' ||
+        gradle.startParameter.taskNames != tasksAllowed) {
+    throw new GradleException("Use Gradle 8.10.2 --offline with exactly " + tasksAllowed)
+}
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks*.path.sort() != tasksAllowed.sort(false)) {
+        throw new GradleException("Unexpected task graph for offline dependency checks")
+    }
+}
+
+// SHA-256 over the sorted UTF-8 rows, one LF per row. Include repeated
+// references as reported by Gradle. They are not separate packaged classes.
+def expected = [
+    ':library': [
+        releaseCompileClasspath: '43176790c1b4c97c84438a62f3fd5c89760bc5a33455b7caaeb9323536c4c0b4',
+        releaseRuntimeClasspath: '7c4e0cb0fb3c17b2c910e9ebc6ffd660742a65fb33a0eb2e4bd429731295a4f3'
+    ],
+    ':offline-translation': [
+        releaseRuntimeClasspath: '14de2d690a2eeea614d618dc45eca613a3bc02682075552f9d530481b92cfc6b'
+    ]
+]
+def sha256 = { byte[] data -> MessageDigest.getInstance('SHA-256').digest(data).encodeHex().toString() }
+
+gradle.projectsEvaluated {
+    expected.each { path, pins ->
+        def module = gradle.rootProject.project(path)
+        def agp = module.extensions.getByName('androidComponents').pluginVersion
+        if (agp.version != '8.7.3') {
+            throw new GradleException("Unexpected Android Gradle plugin " + agp)
+        }
+        def configs = pins.keySet().collect { module.configurations.getByName(it) } as Set
+        module.tasks.named('dependencies').configure { report ->
+            report.setConfigurations(configs)
+            report.doLast {
+                configs.each { cfg ->
+                    def label = path + ':' + cfg.name
+                    // The built-in dependencies report can succeed with FAILED entries.
+                    def resolved = cfg.resolvedConfiguration
+                    resolved.rethrowFailure()
+                    def rows = resolved.resolvedArtifacts.collect { art ->
+                        def file = art.file
+                        [art.moduleVersion.id, file.name, file.length(), sha256(file.bytes)].join(' ')
+                    }.sort()
+                    rows.each { println("ARTIFACT " + label + " " + it) }
+                    def digest = sha256((rows.join('\n') + '\n').getBytes('UTF-8'))
+                    if (digest != pins[cfg.name]) {
+                        throw new GradleException("R5.2 artifact mismatch " + label + " sha256=" + digest)
+                    }
+                    println("R52_ARTIFACTS_OK " + label + " rows=" + rows.size() +
+                            " distinct=" + rows.toSet().size() + " sha256=" + digest)
+                }
+            }
+        }
+    }
+}
