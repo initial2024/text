@@ -1,8 +1,8 @@
 {
   "schema": "omnipaws-handoff/v1",
-  "generation": 5,
-  "state": "BLOCKED",
-  "writer": null,
+  "generation": 6,
+  "state": "RUNNING",
+  "writer": "A",
   "next_writer": null,
   "source_branch": "work/omnipaws-account-isolation-r2",
   "last_verified_source_sha": "c4d6e357282b67bf83dafa5460d2ed6051afbe65",
@@ -10,8 +10,8 @@
   "candidate_status": "UNSIGNED_STATIC_VERIFIED_NOT_INSTALLABLE",
   "pending": "Original host has 54 historical unresolved OkHttp/Okio member references, at least 51 used at 103 instruction sites, and 21 historical third-party TLS-provider member references; candidate adds no unresolved members in audited compatibility code. Need matching authorized host dependency/build inputs to resolve these safely. Original fixed signing service unavailable. No signed candidate, real device upgrade, login retention, phone RAM/storage, or actual Gecko routing coverage verified. No automatic follow-on until blockers can be resolved within user authorization; do not replace signature or weaken checks. A stopped; no active writer.",
   "last_writer": "A",
-  "reason": "DEPENDENCY_AND_SIGNING_BLOCKED",
-  "updated_at_utc": "2026-12-30T17:16:46.851Z",
+  "reason": "USER_AUTHORIZED_DEPENDENCY_REVIEW",
+  "updated_at_utc": "2026-12-30T17:24:33.500Z",
   "cutoff_utc": "2026-12-31T00:00:00Z",
   "rules": [
     "Coordination only; never merge this branch into source or main.",
