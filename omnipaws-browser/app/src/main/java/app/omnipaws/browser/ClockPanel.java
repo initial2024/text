@@ -17,7 +17,7 @@ final class ClockPanel {
         if (!ids.contains(local.getId())) ids.add(0, local.getId());
         if (!ids.contains("UTC")) ids.add(0, "UTC");
         LinearLayout body = ui.box(false, 20);
-        ui.add(body, ui.text("只换算显示，不改变手机、网页或系统时间。", 13, Ui.MUTED, false), 0);
+        ui.add(body, ui.text("只换算显示，不改变手机、网页或系统时间。", 13, ui.muted, false), 0);
         ArrayAdapter<String> choices = new ArrayAdapter<>(ui.a, android.R.layout.simple_spinner_dropdown_item, ids);
         Spinner from = new Spinner(ui.a), to = new Spinner(ui.a);
         from.setAdapter(choices);
@@ -25,15 +25,15 @@ final class ClockPanel {
         from.setSelection(ids.indexOf(local.getId()));
         String saved = prefs.getString("target", "UTC");
         to.setSelection(ids.contains(saved) ? ids.indexOf(saved) : ids.indexOf("UTC"));
-        ui.add(body, ui.text("原时区", 14, Ui.INK, true), 14);
+        ui.add(body, ui.text("原时区", 14, ui.ink, true), 14);
         ui.add(body, from, 4);
         EditText time = ui.field("2026-12-31 12:00");
         time.setSingleLine();
         time.setText(LocalTools.INPUT.format(LocalDateTime.now(local)));
         ui.add(body, time, 8);
-        ui.add(body, ui.text("目标时区", 14, Ui.INK, true), 12);
+        ui.add(body, ui.text("目标时区", 14, ui.ink, true), 12);
         ui.add(body, to, 4);
-        TextView result = ui.text("", 16, Ui.TEAL, true);
+        TextView result = ui.text("", 16, ui.teal, true);
         Runnable update = () -> {
             try {
                 String target = (String)to.getSelectedItem();

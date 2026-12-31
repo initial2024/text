@@ -43,6 +43,7 @@ final class SitePanel {
         foreground = false;
         cancel();
     }
+    boolean busy() { return pending != null || dialog != null && dialog.isShowing(); }
     boolean sensitive() { return !inUse.isEmpty(); }
 
     void cancel() {
@@ -102,7 +103,7 @@ final class SitePanel {
     }
 
     private boolean live(SiteRules.Prompt p) {
-        return foreground && activity.canTransfer() && gate.owns(p.generation, activity.page()) &&
+        return foreground && activity.interactive() && gate.owns(p.generation, activity.page()) &&
                 p.page.equals(activity.page());
     }
 
@@ -110,7 +111,7 @@ final class SitePanel {
         SiteRules.Prompt p;
         try { p = rules.ask(activity.page(), origin, kinds, gate.stamp()); }
         catch (IOException | RuntimeException failure) { answer.accept(false); return; }
-        if (pending != null || p == null || !live(p) || dialog != null && dialog.isShowing()) {
+        if (p == null || !live(p) || !activity.mayPrompt()) {
             answer.accept(false);
             return;
         }
@@ -148,6 +149,11 @@ final class SitePanel {
                     if (approved) inUse.addAll(kinds);
                     answer.accept(approved);
                 }).setOnCancelListener(d -> { if (pending == action) cancel(); }).show();
+        trackDialog();
+    }
+
+    private void trackDialog() {
+        dialog.setOnDismissListener(d -> { if (dialog == d) dialog = null; });
     }
 
     void manage() {
@@ -178,8 +184,10 @@ final class SitePanel {
                         }
                         if (sensitive()) activity.finish();
                     }).show();
+            trackDialog();
         });
         if (sensitive()) builder.setNeutralButton("结束本次使用", (d, i) -> activity.finish());
         dialog = builder.setPositiveButton("关闭", null).show();
+        trackDialog();
     }
 }

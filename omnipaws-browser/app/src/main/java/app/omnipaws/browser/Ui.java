@@ -9,21 +9,40 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 
 final class Ui {
-    static final int INK = 0xff142d2c, TEAL = 0xff14675d, MUTED = 0xff496460,
-            BG = 0xfff3f7f5, MINT = 0xffd9efe7, WHITE = 0xffffffff;
+    final int ink, teal, muted, bg, mint, surface, primary, onPrimary;
     final Activity a;
-    Ui(Activity a) { this.a = a; }
+    Ui(Activity a) {
+        this.a = a;
+        boolean dark = (a.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        ink = dark ? 0xffedf6f5 : 0xff142d2c;
+        teal = dark ? 0xff97e5ce : 0xff14675d;
+        muted = dark ? 0xffabc2be : 0xff496460;
+        bg = dark ? 0xff101a1b : 0xfff3f7f5;
+        mint = dark ? 0xff213e39 : 0xffd9efe7;
+        surface = dark ? 0xff192b2c : 0xffffffff;
+        primary = teal;
+        onPrimary = dark ? 0xff102720 : 0xffffffff;
+    }
 
     int dp(int v) { return Math.round(v * a.getResources().getDisplayMetrics().density); }
     void secure(LinearLayout root) {
         a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         a.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(bg);
         root.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         if (android.os.Build.VERSION.SDK_INT >= 29)
             root.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
         root.setFitsSystemWindows(true);
         a.setContentView(root);
+    }
+
+    void protect(android.app.AlertDialog dialog, View body) {
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        body.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        if (android.os.Build.VERSION.SDK_INT >= 29)
+            body.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+        body.setSaveEnabled(false);
     }
 
     LinearLayout box(boolean row, int padding) {
@@ -60,20 +79,33 @@ final class Ui {
         b.setMinimumWidth(0);
         b.setMinHeight(dp(48));
         b.setPadding(dp(7), dp(4), dp(7), dp(4));
-        b.setTextColor(primary ? WHITE : TEAL);
-        b.setBackground(shape(primary ? TEAL : MINT, 14));
+        b.setTextColor(primary ? onPrimary : teal);
+        b.setBackground(shape(primary ? this.primary : mint, 11));
+        b.setFilterTouchesWhenObscured(true);
         b.setOnClickListener(action);
+        return b;
+    }
+
+    Button flat(String label, View.OnClickListener action) {
+        Button b = button(label, false, action);
+        b.setMinWidth(dp(48));
+        b.setMinimumWidth(dp(48));
+        b.setPadding(dp(5), dp(4), dp(5), dp(4));
+        b.setTextSize(14);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf((teal & 0xffffff) | 0x38000000),
+                null, shape(0xffffffff, 10)));
         return b;
     }
 
     EditText field(String hint) {
         EditText e = new EditText(a);
         e.setHint(hint);
-        e.setTextColor(INK);
+        e.setTextColor(ink);
         e.setTextSize(16);
-        e.setHintTextColor(MUTED);
+        e.setHintTextColor(muted);
         e.setPadding(dp(14), dp(12), dp(14), dp(12));
-        e.setBackground(shape(WHITE, 14));
+        e.setBackground(shape(surface, 14));
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         e.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);

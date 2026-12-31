@@ -42,6 +42,13 @@ final class DocumentFlow {
         }
     }
 
+    boolean busy() { return pending != null || running != null; }
+
+    void pause() {
+        // The system picker pauses us. Only an explicitly launched request may survive that pause.
+        if (pending != null && !gate.launched(pending.code)) cancel();
+    }
+
     void cancel() {
         AlertDialog dialog = confirmation;
         confirmation = null;
@@ -79,7 +86,7 @@ final class DocumentFlow {
     private void ask(ValueCallback<Uri[]> callback, String download) {
         String page = activity.page();
         long stamp = gate.stamp();
-        int code = pending == null && running == null && activity.canTransfer()
+        int code = activity.toolsAvailable()
                 ? gate.reserve(stamp, page) : 0;
         if (code == 0) {
             if (callback != null) callback.onReceiveValue(null);
@@ -98,13 +105,15 @@ final class DocumentFlow {
                 .setNegativeButton("取消", (d, i) -> reject(p))
                 .setOnCancelListener(d -> reject(p))
                 .setPositiveButton("继续", (d, i) -> {
-                    if (!live(p)) { reject(p); return; }
+                    if (!live(p) || !activity.interactive()) { reject(p); return; }
+                    if (!gate.launch(code, stamp, page)) return;
                     Intent choose = new Intent(upload ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
                             .addCategory(Intent.CATEGORY_OPENABLE).setType(upload ? "*/*" : "application/octet-stream");
                     if (!upload) choose.putExtra(Intent.EXTRA_TITLE, "OmniPaws-download");
                     try { activity.startActivityForResult(choose, code); }
                     catch (RuntimeException unavailable) { reject(p); ui.notice("系统文件选择器不可用"); }
                 }).show();
+        confirmation.setOnDismissListener(d -> { if (confirmation == d) confirmation = null; });
     }
 
     private boolean live(Prompt p) {
@@ -113,14 +122,14 @@ final class DocumentFlow {
 
     void result(int code, int result, Intent data) {
         Prompt p = pending;
-        if (p == null || p.code != code) return;
+        if (p == null || !gate.launched(code) || p.code != code) return;
         Uri uri = data == null ? null : data.getData();
         boolean valid = false;
         try {
             int permission = p.upload != null ? Intent.FLAG_GRANT_READ_URI_PERMISSION : Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
             valid = result == Activity.RESULT_OK && uri != null && "content".equals(uri.getScheme()) &&
                     uri.getUserInfo() == null && data.getClipData() == null && (data.getFlags() & permission) != 0 &&
-                    DocumentsContract.isDocumentUri(activity, uri) && live(p) && gate.take(code, p.stamp, p.page);
+                    DocumentsContract.isDocumentUri(activity, uri) && live(p) && gate.returned(code, p.stamp, p.page);
         } catch (RuntimeException unavailable) { /* Reject unsolicited or malformed provider results. */ }
         if (!valid) { reject(p); return; }
         pending = null;
@@ -165,7 +174,8 @@ final class DocumentFlow {
             } catch (IOException | RuntimeException failed) {
                 // The user owns the destination. Never delete it or automatically retry.
             } finally {
-                if (connection != null) connection.disconnect();
+                try { if (connection != null) connection.disconnect(); }
+                catch (RuntimeException cleanup) { success = false; }
                 final boolean done = success;
                 activity.runOnUiThread(() -> {
                     if (running != this) return;

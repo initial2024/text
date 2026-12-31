@@ -1,0 +1,12 @@
+<resources>
+    <style name="PawsTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#97E5CE</item>
+        <item name="android:windowBackground">#101A1B</item>
+        <item name="android:statusBarColor">#101A1B</item>
+        <item name="android:navigationBarColor">#101A1B</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

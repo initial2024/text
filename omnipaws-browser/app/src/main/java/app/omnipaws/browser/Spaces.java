@@ -95,8 +95,12 @@ final class Spaces {
         });
     }
 
-    Lease activate(Entry entry) throws IOException {
+    Lease activate(Entry entry) throws IOException { return activate(entry, null); }
+
+    Lease activate(Entry entry, Lease previous) throws IOException {
         return locked(s -> {
+            if (previous != null && (s.active == null || !s.active.ticket.equals(previous.ticket) ||
+                    !s.active.entry.same(previous.entry))) throw new IOException("expired selection");
             if (!entry.same(s.at(entry.slot))) throw new IOException("registration changed");
             s.active = new Lease(s.at(entry.slot), fresh());
             commit(s);
@@ -116,6 +120,18 @@ final class Spaces {
         } catch (IOException | RuntimeException unavailable) {
             return false;
         }
+    }
+
+    interface OwnedAction { void run() throws IOException; }
+
+    // Serialize vault commits with switches in the launcher process. Never re-enter locked().
+    void whileActive(Lease lease, OwnedAction action) throws IOException {
+        locked(s -> {
+            if (lease == null || s.active == null || !s.active.ticket.equals(lease.ticket) ||
+                    !s.active.entry.same(lease.entry)) throw new IOException("expired lease");
+            action.run();
+            return null;
+        });
     }
 
     void retire(Lease lease) throws IOException {

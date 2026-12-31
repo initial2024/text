@@ -25,7 +25,7 @@ def check_manifest(doc):
             sdk.get(ANDROID + "targetSdkVersion") == "35", "unexpected platform range")
     permissions = {item.get(ANDROID + "name") for item in doc if item.tag.startswith("uses-permission")}
     require(permissions == {"android.permission." + p for p in
-                            ("INTERNET", "CAMERA", "RECORD_AUDIO", "ACCESS_COARSE_LOCATION")}, "permission change")
+                            ("INTERNET", "CAMERA", "RECORD_AUDIO", "ACCESS_COARSE_LOCATION", "USE_BIOMETRIC")}, "permission change")
     app = doc.find("application")
     require(app.get(ANDROID + "name") == PACKAGE + ".PawsApp", "missing process initializer")
     require(all(app.get(ANDROID + key) == "false" for key in
@@ -46,7 +46,34 @@ def check_manifest(doc):
     return sorted([*activities, app.get(ANDROID + "name")])
 
 
+def check_palette():
+    # Source color pairs only. This cannot establish measured layout or TalkBack behavior.
+    text = (APP / "src/main/java/app/omnipaws/browser/Ui.java").read_text()
+    values = re.findall(r"(\w+) = dark \? 0xff([a-f0-9]{6}) : 0xff([a-f0-9]{6});", text)
+    pairs = [("ink", "bg"), ("muted", "bg"), ("ink", "surface"), ("muted", "surface"),
+             ("teal", "bg"), ("teal", "mint"), ("teal", "surface"), ("onPrimary", "teal")]
+
+    def luminance(rgb):
+        channels = [v / 255 for v in bytes.fromhex(rgb)]
+        linear = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in channels]
+        return sum(a * b for a, b in zip(linear, (.2126, .7152, .0722)))
+
+    ratios = []
+    for dark, folder in ((True, "values-night"), (False, "values")):
+        colors = {name: night if dark else day for name, night, day in values}
+        style = ET.parse(APP / "src/main/res" / folder / "styles.xml").find("style")
+        xml = {item.get("name"): item.text for item in style}
+        require(xml["android:windowBackground"].lower() == "#" + colors["bg"], "background")
+        require(xml["android:windowLightStatusBar"] == str(not dark).lower(), "status bar")
+        for fg, bg in pairs:
+            lo, hi = sorted([luminance(colors[fg]), luminance(colors[bg])])
+            ratios.append((hi + .05) / (lo + .05))
+    require(min(ratios) >= 4.5, "insufficient foreground contrast")
+    print("PALETTE_PASS pairs=%d minimum=%.2f layout=NOT_TESTED" % (len(ratios), min(ratios)))
+
+
 def main():
+    check_palette()
     raw = (BUILD / "merged_manifests/release/processReleaseManifest/AndroidManifest.xml").read_bytes()
     names = check_manifest(ET.fromstring(raw))
     for name in names:
@@ -63,7 +90,15 @@ def main():
         except ValueError:
             continue
         raise AssertionError("manifest mutation escaped: " + prop)
-    print("MERGED_MANIFEST_PASS launcher=1 private_processes=8 mutation_rejections=4")
+    bad = ET.fromstring(raw)
+    ET.SubElement(bad, "uses-permission", {ANDROID + "name": "android.permission.READ_CONTACTS"})
+    try:
+        check_manifest(bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unexpected permission escaped")
+    print("MERGED_MANIFEST_PASS launcher=1 private_processes=8 mutation_rejections=5")
     graph = ET.parse(ROOT / "gradle/verification-metadata.xml")
     covered = {":".join(c.get(k) for k in ("group", "name", "version"))
                for c in graph.findall(".//{*}component")}

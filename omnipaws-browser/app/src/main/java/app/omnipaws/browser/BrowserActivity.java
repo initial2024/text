@@ -51,13 +51,21 @@ public abstract class BrowserActivity extends Activity {
     private Ui ui;
     private WebView web;
     private EditText address;
-    private TextView identity;
+    private Button identity;
+    private NoteBar notes;
+    private AlertDialog menu;
     private ProgressBar progress;
-    private LinearLayout intro;
-    private Button pause;
+    private ScrollView welcome;
     private SharedPreferences prefs;
     private DocumentFlow documents;
     private SitePanel sites;
+    private ToolGuard tools;
+    private VaultPanel vault;
+    private boolean foreground;
+    private boolean top = android.os.Build.VERSION.SDK_INT < 29;
+    private ToolGuard.Ticket selection;
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable selectionTimeout = this::cancelSelection;
     private final TranslationPanel translation = new TranslationPanel();
     private volatile boolean blocked, ended;
 
@@ -69,6 +77,8 @@ public abstract class BrowserActivity extends Activity {
             lease = app.accept(slot(), getIntent().getStringExtra(TICKET));
             if (!owner()) { refuse(); return; }
             gate = new PageGate(state == null ? 100 : state.getInt("sequence", 100));
+            tools = new ToolGuard(gate);
+            vault = new VaultPanel(this, ui, tools, app.registry(), lease);
             documents = new DocumentFlow(this, ui, gate);
             sites = new SitePanel(this, ui, gate, lease.entry.id);
             prefs = getSharedPreferences("network_" + lease.entry.id, MODE_PRIVATE);
@@ -89,22 +99,45 @@ public abstract class BrowserActivity extends Activity {
     String page() { return web == null ? null : web.getUrl(); }
     boolean canTransfer() { return !blocked && !isFinishing() && owner(); }
 
+    boolean interactive() { return foreground && top && canTransfer(); }
+    boolean noteAllowed() {
+        return foreground && top && !isFinishing() && owner() && !tools.busy() && !translation.busy() &&
+                !sites.busy() && !documents.busy() && !sites.sensitive();
+    }
+    boolean mayPrompt() {
+        return interactive() && !tools.busy() && !translation.busy() && !notes.busy() &&
+                !sites.busy() && !documents.busy() && (menu == null || !menu.isShowing());
+    }
+    boolean toolsAvailable() {
+        return mayPrompt() && !sites.sensitive();
+    }
+
     private void createView() {
         LinearLayout root = ui.box(false, 0);
         ui.secure(root);
-        LinearLayout header = ui.box(true, 8);
-        identity = ui.text("", 14, Ui.INK, true);
-        identity.setSingleLine(true);
-        identity.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        ui.share(header, identity, 6);
-        pause = ui.button("", false, v -> confirmPause());
-        header.addView(ui.button("权限", false, v -> sites.manage()));
-        header.addView(pause);
+        LinearLayout header = ui.box(true, 0);
+        header.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        identity = ui.flat("", v -> chooseAccount());
+        header.addView(identity);
         ui.add(root, header, 0);
-        LinearLayout bar = ui.box(true, 6);
+        android.content.res.Configuration metrics = getResources().getConfiguration();
+        if (metrics.screenWidthDp < 320 || metrics.screenWidthDp < 420 && metrics.fontScale > 1.3f) {
+            TextView name = ui.text(lease.entry.name, 14, ui.muted, false);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            ui.share(header, name, 6);
+            header = ui.box(true, 0);
+            header.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+            ui.add(root, header, 0);
+        }
+        notes = new NoteBar(this, ui, header, app.registry(), lease);
+        LinearLayout bar = ui.box(true, 0);
+        bar.setPadding(ui.dp(8), 0, ui.dp(8), ui.dp(5));
         address = ui.field("输入 HTTPS 网址");
         address.setInputType(address.getInputType() | InputType.TYPE_TEXT_VARIATION_URI);
         address.setSingleLine();
+        address.setContentDescription("HTTPS 网址");
+        address.setTextDirection(View.TEXT_DIRECTION_LTR);
         address.setSelectAllOnFocus(true);
         address.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         address.setOnEditorActionListener((v, action, key) -> {
@@ -113,8 +146,12 @@ public abstract class BrowserActivity extends Activity {
             return false;
         });
         ui.share(bar, address, 0);
+        Button paste = ui.flat("粘贴", v -> pasteAddress());
+        paste.setContentDescription("粘贴剪贴板中的网址，不自动访问");
+        bar.addView(paste);
         Button go = ui.button("前往", true, v -> go());
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ui.dp(62), -2);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        go.setMinimumWidth(ui.dp(52));
         p.setMarginStart(ui.dp(6));
         bar.addView(go, p);
         ui.add(root, bar, 0);
@@ -123,6 +160,18 @@ public abstract class BrowserActivity extends Activity {
         FrameLayout content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         web = new WebView(this) {
+            @Override public ActionMode startActionMode(ActionMode.Callback callback, int type) {
+                ActionMode mode = super.startActionMode(callback, type);
+                if (mode != null && type == ActionMode.TYPE_FLOATING && toolsAvailable()) {
+                    long stamp = gate.stamp();
+                    mode.getMenu().add("翻译选文").setOnMenuItemClickListener(item -> {
+                        if (gate.owns(stamp, page())) previewSelection(mode);
+                        return true;
+                    });
+                }
+                return mode;
+            }
+
             @Override public android.view.inputmethod.InputConnection onCreateInputConnection(EditorInfo info) {
                 android.view.inputmethod.InputConnection connection = super.onCreateInputConnection(info);
                 info.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
@@ -131,8 +180,10 @@ public abstract class BrowserActivity extends Activity {
         };
         web.setSaveEnabled(false);
         content.addView(web, -1, -1);
-        intro = ui.box(false, 25);
-        intro.setBackgroundColor(Ui.BG);
+        ScrollView start = new ScrollView(this);
+        start.setFillViewport(true);
+        LinearLayout intro = ui.box(false, 20);
+        intro.setBackgroundColor(ui.bg);
         intro.setGravity(Gravity.CENTER);
         ImageView paw = new ImageView(this);
         paw.setImageResource(R.drawable.paw);
@@ -143,20 +194,160 @@ public abstract class BrowserActivity extends Activity {
             address.requestFocus();
             getSystemService(InputMethodManager.class).showSoftInput(address, InputMethodManager.SHOW_IMPLICIT);
         }), 18);
-        content.addView(intro, -1, -1);
-        LinearLayout controls = ui.box(true, 6);
-        ui.share(controls, ui.button("后退", false, v -> back()), 0);
-        ui.share(controls, ui.button("刷新", false, v -> {
+        start.addView(intro);
+        content.addView(start, -1, -1);
+        welcome = start;
+        LinearLayout controls = ui.box(true, 0);
+        ui.share(controls, ui.flat("后退", v -> back()), 0);
+        ui.share(controls, ui.flat("前进", v -> {
+            if (canTransfer() && web.canGoForward()) { invalidatePage(); web.goForward(); }
+            else ui.notice("没有可前进的页面");
+        }), 0);
+        Button home = ui.flat("主页", v -> leave());
+        home.setContentDescription("关闭当前页面并返回账号主页");
+        ui.share(controls, home, 0);
+        ui.share(controls, ui.flat("刷新", v -> {
             if (canTransfer() && WebPolicy.origin(page()) != null) { invalidatePage(); web.reload(); }
-        }), 4);
-        ui.share(controls, ui.button("翻译", false, v -> translation.show(ui, this::owner)), 4);
-        ui.share(controls, ui.button("时区", false, v -> ClockPanel.show(ui, lease.entry.id)), 4);
-        ui.share(controls, ui.button("切换", true, v -> leave()), 4);
+        }), 0);
+        Button utility = ui.flat("工具", v -> more());
+        utility.setContentDescription("工具，含翻译、时区、密码、权限与网络");
+        ui.share(controls, utility, 0);
         ui.add(root, controls, 0);
     }
 
+    private void chooseAccount() {
+        if (!foreground || !owner()) return;
+        notes.close();
+        cancelSelection();
+        final java.util.List<Spaces.Entry> all;
+        try { all = app.registry().list(); }
+        catch (IOException | RuntimeException unavailable) { ui.notice("暂时无法读取空间"); return; }
+        String[] names = new String[all.size()+1];
+        for (int i = 0; i < all.size(); i++) {
+            Spaces.Entry e = all.get(i);
+            names[i] = "账号 " + e.slot + " · " + e.name + (e.same(lease.entry) ? "（当前）" : "");
+        }
+        names[all.size()] = "返回主页管理空间";
+        menu = new AlertDialog.Builder(this).setTitle("切换会关闭当前页面")
+                .setItems(names, (d, i) -> {
+                    if (menu != d || !foreground || !owner()) return;
+                    if (i == all.size()) { leave(); return; }
+                    Spaces.Entry next = all.get(i);
+                    if (next.same(lease.entry)) return;
+                    Spaces.Lease fresh = null;
+                    try {
+                        fresh = app.registry().activate(next, lease);
+                        invalidatePage();
+                        startActivity(new Intent(this, type(next.slot)).putExtra(TICKET, fresh.ticket));
+                    } catch (IOException | RuntimeException unavailable) {
+                        if (fresh != null) {
+                            try { app.registry().retire(fresh); } catch (IOException | RuntimeException ignored) {}
+                        }
+                        ui.notice("未能切换，请从主页重新进入");
+                    }
+                    leave();
+                }).show();
+        menu.setOnDismissListener(d -> { if (menu == d) menu = null; });
+    }
+
+    private void pasteAddress() {
+        if (!foreground || !owner() || !hasWindowFocus()) return;
+        try {
+            android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+            android.content.ClipData data = clipboard.getPrimaryClip();
+            if (data != null && data.getItemCount() == 1) {
+                android.os.PersistableBundle extras = data.getDescription().getExtras();
+                CharSequence text = data.getItemAt(0).getText();
+                if (text != null && text.length() <= 8192 &&
+                        (extras == null || !extras.getBoolean("android.content.extra.IS_SENSITIVE"))) {
+                    String url = WebPolicy.paste(text.toString());
+                    if (url != null && owner()) {
+                        address.setText(url);
+                        address.requestFocus();
+                        address.setSelection(url.length());
+                        return;
+                    }
+                }
+            }
+        } catch (RuntimeException unavailable) { /* No coercion or provider access. */ }
+        ui.notice("请粘贴一个完整的 HTTPS 网址");
+    }
+
+    private void more() {
+        if (!foreground || !owner()) return;
+        notes.close();
+        cancelSelection();
+        menu = new AlertDialog.Builder(this).setTitle("账号 " + slot() + " · " + lease.entry.name)
+                .setItems(new String[]{"离线翻译", "时区换算", "本站密码", "网站权限",
+                        blocked ? "允许新请求" : "暂停新请求", "停止加载"}, (dialog, which) -> {
+                    if (menu != dialog || !foreground || !owner() || web == null) return;
+                    menu = null;
+                    switch (which) {
+                        case 0:
+                            if (!tools.busy() && !documents.busy() && !sites.busy())
+                                translation.show(ui, () -> foreground && owner(), "", "");
+                            break;
+                        case 1: ClockPanel.show(ui, lease.entry.id); break;
+                        case 2: vault.open(); break;
+                        case 3: sites.manage(); break;
+                        case 4: confirmPause(); break;
+                        case 5:
+                            if (progress.getProgress() > 0) { invalidatePage(); web.stopLoading(); }
+                            break;
+                        default: break;
+                    }
+                }).show();
+        menu.setOnDismissListener(d -> { if (menu == d) menu = null; });
+    }
+
+    private void cancelSelection() {
+        main.removeCallbacks(selectionTimeout);
+        if (selection != null) tools.dismiss(selection);
+        selection = null;
+    }
+
+    private void previewSelection(ActionMode mode) {
+        ToolGuard.Ticket id = tools.open(page(), toolsAvailable());
+        if (id == null) return;
+        selection = id;
+        main.postDelayed(selectionTimeout, 4000);
+        try {
+            web.evaluateJavascript(PageSelection.SCRIPT, encoded -> {
+                if (selection != id) return;
+                boolean valid = interactive() && tools.take(id, page()) && mode.getMenu() != null;
+                cancelSelection();
+                if (!valid) return;
+                String preview = null;
+                try {
+                    if (encoded != null && encoded.length() <= PageSelection.MAX * 6 + 2) {
+                        org.json.JSONArray values = new org.json.JSONArray("[" + encoded + "]");
+                        if (values.length() == 1 && values.get(0) instanceof String) preview = values.getString(0);
+                    }
+                } catch (org.json.JSONException ignored) { /* Invalid selection. */ }
+                if (!PageSelection.previewable(preview)) {
+                    ui.notice("请在同一段普通文字中选择最多 2000 字，或手动输入");
+                    return;
+                }
+                mode.finish();
+                translation.show(ui, () -> interactive() && gate.owns(id.page, page()), preview, id.origin);
+            });
+        } catch (RuntimeException unavailable) {
+            cancelSelection();
+            ui.notice("无法取得选文，请手动输入");
+        }
+    }
+
+    private void closeTools() {
+        cancelSelection();
+        translation.close();
+        if (vault != null) vault.close();
+        if (notes != null) notes.close();
+        if (menu != null) menu.dismiss();
+        menu = null;
+    }
+
     private TextView centered(String text, int size, boolean bold) {
-        TextView v = ui.text(text, size, bold ? Ui.INK : Ui.MUTED, bold);
+        TextView v = ui.text(text, size, bold ? ui.ink : ui.muted, bold);
         v.setGravity(Gravity.CENTER);
         return v;
     }
@@ -202,22 +393,24 @@ public abstract class BrowserActivity extends Activity {
         ServiceWorkerController.getInstance().getServiceWorkerWebSettings().setBlockNetworkLoads(value);
         web.getSettings().setBlockNetworkLoads(value);
         blocked = value;
-        identity.setText((value ? "已暂停  ·  " : "空间 " + slot() + "  ·  ") + lease.entry.name);
-        pause.setText(value ? "允许新请求" : "暂停新请求");
+        identity.setText("账号 " + slot() + (value ? " · 暂停" : " ▾"));
+        identity.setContentDescription("切换账号，当前为账号 " + slot() + "，" + lease.entry.name +
+                (value ? "，已暂停新请求" : ""));
     }
 
     private void confirmPause() {
         boolean next = !blocked;
-        new AlertDialog.Builder(this).setTitle(next ? "暂停本空间的新请求？" : "允许本空间的新请求？")
+        menu = new AlertDialog.Builder(this).setTitle(next ? "暂停本空间的新请求？" : "允许本空间的新请求？")
                 .setMessage("只设置当前空间的 WebView 与 Service Worker，取消本应用中的当前文件操作。不会改变系统网络或其他应用。不能保证终止已有连接，也不提供代理。恢复后请手动刷新。")
                 .setNegativeButton("取消", null).setPositiveButton("确认", (d, i) -> {
-                    if (!owner()) { finish(); return; }
+                    if (menu != d || !foreground || !owner()) return;
                     try {
                         if (!prefs.edit().putBoolean("pause", next).commit()) throw new IOException();
                         applyPause(next);
                         if (sites.sensitive()) leave();
                     } catch (IOException | RuntimeException problem) { refuse(); }
                 }).show();
+        menu.setOnDismissListener(d -> { if (menu == d) menu = null; });
     }
 
     private void go() {
@@ -227,7 +420,7 @@ public abstract class BrowserActivity extends Activity {
         if (target == null) { address.setError("请输入有效的 HTTPS 网址"); return; }
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(address.getWindowToken(), 0);
         address.clearFocus();
-        intro.setVisibility(View.GONE);
+        welcome.setVisibility(View.GONE);
         invalidatePage();
         web.requestFocus();
         web.loadUrl(target);
@@ -237,7 +430,7 @@ public abstract class BrowserActivity extends Activity {
         gate.invalidate();
         documents.cancel();
         if (sites != null) sites.cancel();
-        translation.close();
+        closeTools();
     }
 
     private final class Client extends WebViewClient {
@@ -269,7 +462,7 @@ public abstract class BrowserActivity extends Activity {
             if (gate.history(url)) {
                 documents.cancel();
                 sites.cancel();
-                translation.close();
+                closeTools();
                 if (sites.sensitive()) { leave(); return; }
             }
             if (!address.hasFocus() && WebPolicy.origin(url) != null) address.setText(url);
@@ -331,11 +524,26 @@ public abstract class BrowserActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (web == null || !owner()) { finish(); return; }
+        foreground = true;
         sites.resume();
         web.onResume();
     }
 
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        this.top = top;
+        if (!top) {
+            closeTools();
+            if (sites != null) sites.pause();
+            if (documents != null) documents.pause();
+            if (sites != null && sites.sensitive()) leave();
+        } else if (foreground && sites != null) sites.resume();
+    }
+
     @Override protected void onPause() {
+        foreground = false;
+        closeTools();
+        if (documents != null) documents.pause();
         if (sites != null) {
             sites.pause();
             if (sites.sensitive()) leave();
@@ -384,7 +592,7 @@ public abstract class BrowserActivity extends Activity {
         if (gate != null) gate.close();
         if (documents != null) documents.cancel();
         if (sites != null) sites.cancel();
-        translation.close();
+        closeTools();
         releaseView(true);
         if (isFinishing() && lease != null) {
             try { app.registry().retire(lease); } catch (IOException | RuntimeException ignored) {}

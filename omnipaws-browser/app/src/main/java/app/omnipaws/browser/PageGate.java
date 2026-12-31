@@ -6,13 +6,15 @@ final class PageGate {
     private String address;
     private boolean closed;
     private int waiting;
+    private boolean launched;
+    private Object tool;
     private int next;
     PageGate(int next) {
         this.next = next >= 100 && next <= 65000 ? next : 100;
     }
 
     synchronized int sequence() { return next; }
-    synchronized void invalidate() { generation++; address = null; waiting = 0; }
+    synchronized void invalidate() { generation++; address = null; waiting = 0; launched = false; tool = null; }
     synchronized void close() { invalidate(); closed = true; }
 
     synchronized void visible(String url) {
@@ -34,14 +36,31 @@ final class PageGate {
     synchronized boolean owns(long stamp, String url) {
         return !closed && address != null && stamp == generation && address.equals(url);
     }
+    synchronized boolean hold(Object ticket, long stamp, String url) {
+        if (ticket == null || !owns(stamp, url) || tool != null || waiting != 0) return false;
+        tool = ticket;
+        return true;
+    }
+    synchronized void release(Object ticket) { if (tool == ticket) tool = null; }
+
     synchronized int reserve(long stamp, String url) {
-        if (!owns(stamp, url) || waiting != 0 || next == 65000) return 0;
+        if (!owns(stamp, url) || tool != null || waiting != 0 || next == 65000) return 0;
         waiting = next++;
         return waiting;
+    }
+    synchronized boolean launch(int code, long stamp, String url) {
+        if (launched || code == 0 || waiting != code || !owns(stamp, url)) return false;
+        launched = true;
+        return true;
+    }
+    synchronized boolean launched(int code) { return launched && code != 0 && code == waiting; }
+    synchronized boolean returned(int code, long stamp, String url) {
+        return launched(code) && take(code, stamp, url);
     }
     synchronized boolean take(int code, long stamp, String url) {
         if (code == 0 || waiting != code || !owns(stamp, url)) return false;
         waiting = 0;
+        launched = false;
         return true;
     }
 }

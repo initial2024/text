@@ -24,6 +24,13 @@ final class WebPolicy {
                 (uri.getRawFragment() == null ? "" : "#" + uri.getRawFragment());
     }
 
+    // Clipboard contents never trigger navigation or implicit searches.
+    static String paste(String raw) {
+        if (raw == null || raw.length() > 8192 || !raw.trim().regionMatches(true, 0, "https://", 0, 8))
+            return null;
+        return address(raw);
+    }
+
     static String origin(String url) {
         if (url == null || url.length() > 8192 || url.indexOf('\\') >= 0) return null;
         for (int i = 0; i < url.length(); i++) {

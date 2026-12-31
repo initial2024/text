@@ -9,6 +9,7 @@ aapt="$sdk/build-tools/35.0.0/aapt2"
 test -x "$aapt"
 test -f "$sdk/platforms/android-35/android.jar"
 bash tests/run.sh
+bash tests/run-privacy.sh
 gradle --offline --no-daemon --console=plain --no-scan --max-workers=1 \
     --dependency-verification strict -Pandroid.builder.sdkDownload=false \
     "-Pandroid.aapt2FromMavenOverride=$aapt" \
