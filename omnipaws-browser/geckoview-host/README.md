@@ -7,7 +7,7 @@
 - 切换、退后台、恢复、退出先撤销宿主 visit/弹窗代次，再关闭引擎，最后精确释放旧租约；清理失败停止，不自动重开。跨来源确认关联精确问题对象，超时/取消后关闭对应宿主弹窗，迟到回答不会继续；对话框和 Activity 设置防截屏标志，禁止预设自动填充，真实系统行为仍待验证。
 - Gecko 网站权限继续全部拒绝。网页文件、下载、密码管理、网页选文翻译、扩展和应用专属代理尚未移植；完整 WebView 源码不删，见 ../source-check/README.md。无真实账号、网站流量或身份修改。
 
-复现：`bash geckoview-host/verify.sh` 使用 pinned AAR、SDK JAR、Kotlin JAR 和完整 JDK，先重跑 46/104 项既有合成检查，再运行 31 项纯 JVM 宿主生命周期测试、34 项手动翻译请求归属测试与真实 API 编译（15 Java 源、43 class）。`bash geckoview-host/verify-android-source.sh` 使用正式 SDK37.2 及锁定离线依赖执行 metadata、重复类、实际合并清单、资源符号和 Java 编译（11 个任务，43 class）。临时清单独立 appId，载入原 app 资源；真实合并清单包含 89 个非导出 service（42 个 isolated、47 个非 isolated）、2 个非导出 provider、2 个 Activity（仅宿主 launcher 导出）、1 个由 DUMP 权限限制的导出 ProfileInstallReceiver。五项 uses-permission 仅为网络/音频管理/唤醒及签名级 receiver 权限，不声明相机或麦克风。规范化清单投影 SHA 固定，7 个负向清单控制通过。未移除引擎原生 service，也不把其进程数当成系统级账号隔离。源码编译不是 Activity 实际 UI、Gecko 引擎执行或设备测试。
+复现：`bash geckoview-host/verify.sh` 使用 pinned AAR、SDK JAR、Kotlin JAR 和完整 JDK，先重跑 46/104 项既有合成检查，再运行 31 项纯 JVM 宿主生命周期测试、34 项手动翻译请求归属测试、852 项离线网页连接门禁测试（含 200 次合成选择/撤销循环）与真实 API 编译（17 Java 源、49 class）。`bash geckoview-host/verify-android-source.sh` 使用正式 SDK37.2 及锁定离线依赖执行 metadata、重复类、实际合并清单、资源符号和 Java 编译（11 个任务，49 class）。临时清单独立 appId，载入原 app 资源；真实合并清单包含 89 个非导出 service（42 个 isolated、47 个非 isolated）、2 个非导出 provider、2 个 Activity（仅宿主 launcher 导出）、1 个由 DUMP 权限限制的导出 ProfileInstallReceiver。五项 uses-permission 仅为网络/音频管理/唤醒及签名级 receiver 权限，不声明相机或麦克风。规范化清单投影 SHA 固定，7 个负向清单控制通过。未移除引擎原生 service，也不把其进程数当成系统级账号隔离。源码编译不是 Activity 实际 UI、Gecko 引擎执行或设备测试。
 
 将来单独审验的宿主配置应核对实际合并清单组件、默认进程、资源、依赖、D8 和原生 ABI，限制不必要的导出和权限，测试启动/暂停/切换/崩溃、许可弹窗和地址布局、合成同源存储正负对照，不接入真实账号。所有未验证功能保持不可用，不能宣称完整版或系统级隔离。
 
@@ -16,3 +16,14 @@
 复用现有 DeviceTranslation 和 LocalTools；不读网页、DOM、剪贴板，不请求下载模型，不自动把页面文字交给服务。手工输入最多 2000 UTF-16 单元，方向选择先查内置词条，默认不勾选系统服务；明确勾选且词条未命中、API31+ 才调用 Android 系统声明已安装的本机模型。实际模型能力、系统服务联网行为和已提交文本的处理未验收，不承诺完全离线或撤回已经交给系统的原文。取消/编辑/导航/退出/更换空间撤销 request、弹窗代次和 visit，丢弃迟到结果；最终展示使用精确租约串行核验，不把本地取消当成系统完成回收。
 
 固定官方 GeckoView [Selection API](https://github.com/mozilla-firefox/firefox/blob/240969af5975604545e2a230c17bcb3868808f45/mobile/android/geckoview/src/main/java/org/mozilla/geckoview/GeckoSession.java#L4421-L4707) 没有公开的来源、frame 或 document ID；不从页面捕获选文。现有 WebView VaultPanel 依赖 PageGate 可见提交及 ToolGuard 票据，不使用 Gecko 报告地址伪造文档提交。密码库、网页选文及其它敏感功能留待真实来源归属、权限、设备验证，不删除原 WebView 功能。
+
+
+## 应用内网页代理要求（尚不可用）
+
+固定一个应用级要求，不按账号或网站改变。当前不提供代理连接或已联通入口，也不调整系统网络、身份、证书或 DNS。初次运行或进程重启先暂停网页；一次明确确认普通浏览后，该进程可跨空间手动浏览，不受应用内代理保护。要求代理时先撤销宿主网页许可、关闭当前 session、撤销弹窗及手动翻译结果归属，再尝试保存专用设置。损坏、读取/写入失败及过时确认不授权网页；即使持久化失败留下先前的普通连接记录，下次启动也不会自动获得网页许可。只有用户明确取消代理要求并成功保存后才恢复普通浏览。未收到持久化确认时只报告“未确认”，不宣称已经保存。
+
+Mozilla [固定源版本 ProxyChannelFilter.sys.mjs](https://github.com/mozilla-firefox/firefox/blob/240969af5975604545e2a230c17bcb3868808f45/toolkit/components/extensions/ProxyChannelFilter.sys.mjs#L357-L428) 和 [proxy.onError](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/proxy/onError) 的错误通知可能晚于网络层使用默认路由；当前 GeckoView 扩展路径因此不得视为严格断网。宿主暂停只是拒绝新会话/导航和关闭现有会话，不能保证停止已经发生的请求、引擎后台流量、系统翻译服务或 DNS。Web 文件下载目前拒绝；其他软件不变。通过源码门禁不意味着真实网络验收。v2rayTun/同类代理工具只参考明确的连接状态与关闭职责；提供本地代理服务不解决 Gecko 网络层默认回退，不嵌入其客户端或核心，不使用系统 VPN，也不将先前未获通过的 WebKit 依赖作为替代。
+
+未来若有独立授权和可证严格网络门禁，先在合成隔离设备中用受控 HTTPS 测试源验证首请求/子资源/Worker、关闭和断线、重启和其他应用对照；覆盖不足则保持当前不可用状态，不访问真实账号。
+
+参考实现与选择：v2rayTun 公开组织未核实到完整客户端源代码，官方 [Xray-core](https://github.com/XTLS/Xray-core/blob/main/LICENSE) 和 [V2Ray-core](https://github.com/v2fly/v2ray-core/blob/master/LICENSE) 有开源核心；同类客户端的代理服务及连接生命周期可作为界面设计参考，但不能代替浏览器自身的请求路由和断线证据。引入大体积核心尚无收益/存储证据，不自动引入。Android 的 [WebView ProxyController](https://developer.android.com/reference/androidx/webkit/ProxyController) 是另一条正式的网页进程级路由接口，必须等待其异步设置完成、核实平台支持及 [ProxyConfig](https://developer.android.com/reference/androidx/webkit/ProxyConfig) 回退规则，并对八空间独立进程、非 WebView 文件和后台服务做独立真机范围验证。当前相应制品未能通过之前的依赖获取门禁，未重试，也没有伪造编译输入。若后续条件满足，此接口可能比 Gecko 当前扩展通路更适合用户所需纯应用内网页代理，但尚不能宣布可用。

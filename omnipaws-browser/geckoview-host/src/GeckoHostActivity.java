@@ -33,6 +33,7 @@ import org.mozilla.geckoview.GeckoView;
 public final class GeckoHostActivity extends Activity implements GeckoBrowserBackend.Host {
     static final String EXPERIMENTAL_APP_ID = "app.omnipaws.geckobrowser";
     private static GeckoHostActivity processActivity;
+    private static GeckoRouteGate processRoute; // only the distinct host's default process
     private static final long REVEAL_MS = 15000L;
 
     private enum NoteAction { EDIT, SHOW, COPY, CLEAR }
@@ -41,6 +42,8 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private Ui ui;
     private Spaces spaces;
     private GeckoHostLifecycle life;
+    private GeckoRouteGate route;
+    private volatile GeckoRouteGate.Permit routePermit;
     private GeckoBrowserBackend backend;
     private boolean opening, openingClosed, closing;
     private FrameLayout viewport;
@@ -75,6 +78,8 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         // Only this distinct future application's private directory; never the WebView app.
         spaces = new Spaces(getNoBackupFilesDir());
         life = new GeckoHostLifecycle(spaces, Build.VERSION.SDK_INT < 29);
+        if (processRoute == null) processRoute = new GeckoRouteGate(new GeckoRoutePreferences(this));
+        route = processRoute;
         renderHall();
     }
 
@@ -120,11 +125,13 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
 
     @Override public boolean foreground() {
         // A native AlertDialog may take Activity window focus without changing lifecycle.
-        return life != null && !closing && life.locallyCurrent(life.visit()) && !isFinishing();
+        return routeCurrent() && life != null && !closing && life.locallyCurrent(life.visit()) && !isFinishing();
     }
 
+    private boolean routeCurrent() { return route != null && route.allows(routePermit); }
+
     private boolean current(GeckoHostLifecycle.Visit visit) {
-        return life != null && !closing && !isFinishing() && life.current(visit);
+        return routeCurrent() && life != null && !closing && !isFinishing() && life.current(visit);
     }
 
     private boolean free(GeckoHostLifecycle.Visit visit) {
@@ -152,6 +159,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             ui.add(cards, ui.button("退出", false, v -> finish()), 12);
             return;
         }
+        renderRouteStatus(cards);
         final List<Spaces.Entry> entries;
         try { entries = spaces.list(); }
         catch (IOException | RuntimeException unavailable) {
@@ -169,12 +177,63 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             ui.share(row, name, 0);
             Button enter = ui.button("进入", true, v -> openSpace(entry));
             enter.setContentDescription("手动进入账号 " + entry.slot);
+            enter.setEnabled(route != null && route.directAllowed());
             row.addView(enter);
             ui.add(cards, row, 8);
         }
         if (entries.size() < Spaces.LIMIT)
             ui.add(cards, ui.button("＋ 新建空间", false, v -> createSpace()), 12);
         ui.add(cards, ui.text("本版本入口尚未通过设备验收。仅提供基础浏览和本地工具，其他功能等待迁移。", 13, ui.muted, false), 16);
+    }
+
+    private void renderRouteStatus(LinearLayout cards) {
+        if (route == null) return;
+        if (route.directAllowed()) {
+            ui.add(cards, ui.text("普通网页连接（没有 OmniPaws 代理保护）", 14, ui.ink, true), 6);
+            ui.add(cards, ui.button("要求代理并暂停网页", false, v -> requireProxy(null)), 8);
+        } else {
+            String label = route.mode() == GeckoRouteGate.Mode.PROXY_REQUIRED ?
+                    "已要求代理，代理尚不可用" : "尚未确认本次普通网页连接";
+            if (!route.saved()) label += "；未找到或未确认保存的选择";
+            ui.add(cards, ui.text(label + "。网页访问已暂停；已开始或后台网络不能保证立即停止。",
+                    14, ui.ink, true), 8);
+            ui.add(cards, ui.button("确认普通浏览（无代理）", false, v -> chooseDirect()), 8);
+            if (route.mode() != GeckoRouteGate.Mode.PROXY_REQUIRED || !route.saved())
+                ui.add(cards, ui.button("要求代理并保持暂停", false, v -> requireProxy(null)), 8);
+        }
+    }
+
+    private void requireProxy(GeckoHostLifecycle.Visit visit) {
+        if (route == null || life == null || closing || isFinishing() || modal != null || !hasWindowFocus()) return;
+        if (visit == null ? !life.maySelect() : !current(visit)) return;
+        try {
+            // In-memory gate revoked, then exact host visit/modal/translation closed.
+            // Only afterwards record the intent, even on failure. No provider is enabled.
+            route.requireProxy(() -> endVisit(false, true, false));
+        } catch (RuntimeException | LinkageError unavailable) {
+            ui.notice("网页暂停；无法确认宿主清理");
+        }
+        if (!route.saved()) ui.notice("代理要求保存未确认；仍暂停网页，下次启动不会自动直连");
+        if (life.visible() && life.visit() == null) renderHall();
+    }
+
+    private void chooseDirect() {
+        if (route == null || !life.maySelect() || modal != null || !hasWindowFocus()) return;
+        final GeckoRouteGate.Confirmation choice = route.promptDirect();
+        if (choice == null) return;
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("确认普通网页连接（无代理）？")
+                .setMessage("应用内代理尚不可用。确认会取消任何当前或未确认保存的代理要求，仅允许本次进程的普通网页连接。不会更改其他软件、系统网络或证书。")
+                .setPositiveButton("取消代理要求，允许普通浏览", null).setNegativeButton("继续暂停", null).create();
+        showModal(dialog, null);
+        Button yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        yes.setFilterTouchesWhenObscured(true);
+        yes.setOnClickListener(v -> {
+            if (modal != dialog || !dialog.isShowing() || !life.maySelect() || isFinishing()) return;
+            boolean allowed = route.confirmDirect(choice);
+            closeModal();
+            if (!allowed) ui.notice("选择保存失败，网页仍暂停");
+            renderHall();
+        });
     }
 
     private void createSpace() {
@@ -206,10 +265,14 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     }
 
     private void openSpace(Spaces.Entry entry) {
-        if (!life.maySelect() || modal != null || !hasWindowFocus()) return;
+        if (!life.maySelect() || modal != null || !hasWindowFocus() || route == null) return;
+        GeckoRouteGate.Permit chosenPermit = route.permit();
+        if (!route.allows(chosenPermit)) return;
+        routePermit = chosenPermit;
         final GeckoHostLifecycle.Visit visit;
         try { visit = life.enter(entry); }
         catch (IOException | RuntimeException unavailable) {
+            routePermit = null;
             ui.notice("未能确认当前空间");
             return;
         }
@@ -259,6 +322,12 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         });
         accountRow.addView(fold);
         ui.add(root, accountRow, 0);
+        LinearLayout routeRow = ui.box(true, 4);
+        ui.share(routeRow, ui.text("普通网页连接 · 无代理保护", 12, ui.muted, false), 0);
+        routeRow.addView(ui.flat("要求代理并暂停", v -> {
+            if (free(visit)) requireProxy(visit);
+        }));
+        ui.add(root, routeRow, 2);
 
         LinearLayout urlRow = ui.box(true, 4);
         address = ui.field("手动输入 HTTPS 网址");
@@ -426,7 +495,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private void clock(GeckoHostLifecycle.Visit visit) {
         if (!free(visit)) return;
         AlertDialog dialog = ClockPanel.show(ui, spaces, visit.lease, d ->
-                LocalTools.currentDialog(modal, d, d.isShowing(), life.locallyCurrent(visit) && !closing));
+                LocalTools.currentDialog(modal, d, d.isShowing(), routeCurrent() && life.locallyCurrent(visit) && !closing));
         trackModal(dialog); // already shown; initial conversion has no preference write
     }
 
@@ -463,7 +532,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private void unsupported(GeckoHostLifecycle.Visit visit) {
         if (!free(visit)) return;
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("功能与验收边界")
-                .setMessage("仅基础 HTTPS 浏览、本机邮箱备注、本地时区换算和手动文本翻译。内置词条不需模型；Android 系统模型和服务网络行为尚未验收。网站权限、文件上传下载、网页选文翻译、密码管理、扩展、代理和真实存储隔离尚未完成设备验收或迁移；不提供授权或登录自动化。")
+                .setMessage("仅基础 HTTPS 浏览、本机邮箱备注、本地时区换算和手动文本翻译。内置词条不需模型；Android 系统模型和服务网络行为尚未验收。网站权限、文件上传下载、网页选文翻译、密码管理、扩展和真实存储隔离尚未完成设备验收或迁移；代理要求只能暂停网页，不能保证阻断已发出或引擎后台网络；代理不可用。不提供授权或登录自动化。")
                 .setPositiveButton("关闭", null).create();
         showModal(dialog, null);
     }
@@ -525,7 +594,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
                 case COPY:
                     // EmailNote holds the exact registry lease while delivering; use a local-only check here.
                     note.deliver(key, value -> {
-                        if (toolEpoch != epoch || modal != null || !life.locallyCurrent(visit) ||
+                        if (toolEpoch != epoch || modal != null || !routeCurrent() || !life.locallyCurrent(visit) ||
                                 closing || !hasWindowFocus()) throw new IllegalStateException("expired copy");
                         ClipData clip = ClipData.newPlainText("OmniPaws 本机备注", value);
                         PersistableBundle sensitive = new PersistableBundle();
@@ -620,7 +689,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     }
 
     private boolean locallyOwnsModal(AlertDialog dialog, GeckoHostLifecycle.Visit visit) {
-        return modal == dialog && dialog.isShowing() && !closing && life.locallyCurrent(visit);
+        return routeCurrent() && modal == dialog && dialog.isShowing() && !closing && life.locallyCurrent(visit);
     }
 
     private boolean ownsModal(AlertDialog dialog, GeckoHostLifecycle.Visit visit) {
@@ -641,6 +710,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
 
     private void closeModal() {
         toolEpoch++;
+        if (route != null) route.dismissPrompt();
         noteLoading = false;
         GeckoManualTranslationPanel priorTranslation = translation;
         translation = null;
@@ -665,6 +735,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
 
     private void endVisit(boolean alreadyClosed, boolean clean, boolean redraw) {
         if (life == null || closing) return;
+        routePermit = null;
         GeckoHostLifecycle.Visit oldVisit = life.beginClose(); // local UI/delegate identity invalidated first
         closing = true;
         boolean closed = clean;
