@@ -1,0 +1,25 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="net.typeblog.shelter"/>
+    </queries>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Library declarations only. The actual application and its launcher
+         and provider identities require independent host-merge review. -->
+    <application android:localeConfig="@xml/omnigate_locale_config">
+        <provider android:name="com.omnigate.integrated.CompatBootstrapProvider"
+            android:authorities="com.deepseek2.app.omnigate.integrated.init"
+            android:exported="false" android:initOrder="20"/>
+        <activity android:name="com.omnigate.integrated.OmniGateSplashActivity"
+            android:exported="true"/>
+        <activity android:name="com.omnigate.integrated.OmniGateHomeActivity"
+            android:exported="true"/>
+        <activity android:name="com.omnigate.integrated.CompatSettingsActivity"
+            android:exported="false"/>
+        <activity android:name="com.omnigate.integrated.GeckoFilePickerActivity"
+            android:exported="false"/>
+        <activity android:name="com.omnigate.integrated.GeckoDownloadApprovalActivity"
+            android:exported="false"/>
+        <activity android:name="com.omnigate.integrated.GeckoDownloadManagerActivity"
+            android:exported="false"/>
+    </application>
+</manifest>

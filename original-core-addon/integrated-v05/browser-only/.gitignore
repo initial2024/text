@@ -1,0 +1,4 @@
+/build/
+/browser/build/
+/.gradle/
+__pycache__/

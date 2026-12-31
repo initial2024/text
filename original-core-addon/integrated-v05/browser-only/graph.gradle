@@ -1,0 +1,65 @@
+import java.security.MessageDigest
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+
+def allowed = [':browser:stageBrowserSources', ':browser:dependencies']
+if (!gradle.startParameter.offline || gradle.gradleVersion != '8.10.2' ||
+        gradle.startParameter.taskNames != allowed) {
+    throw new GradleException("Only the offline browser source check is supported")
+}
+gradle.taskGraph.whenReady { g ->
+    if (g.allTasks*.path.sort() != allowed.sort(false)) {
+        throw new GradleException("Unexpected tasks in source check")
+    }
+}
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    def browser = root.project(':browser')
+    if (browser.androidComponents.pluginVersion.version != '8.7.3') {
+        throw new GradleException("Unverified Android plugin")
+    }
+    def expected = [
+        releaseCompileClasspath: '440cefcfd982108242532fb7a264d9e0ef8551a447adac425ebfc12270c78813',
+        releaseRuntimeClasspath: '01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b',
+        browserRuntime: '4e86db05b9efa68552bbacfa9e9fb7771313e6f0dafb4b8e266aa36cd5ea8f8d'
+    ]
+    def configs = [browser.configurations.releaseCompileClasspath, browser.configurations.releaseRuntimeClasspath,
+                   browser.configurations.browserRuntime]
+    browser.tasks.named('dependencies').configure {
+        setConfigurations(configs as Set)
+        doLast {
+            configs.each { cfg ->
+                def resolution = cfg.incoming.resolutionResult
+                def modules = resolution.allComponents*.id.findAll {
+                    it instanceof ProjectComponentIdentifier && it.projectPath != ':browser'
+                }
+                def projectPaths = modules*.projectPath.toSet()
+                def runtime = cfg.name == 'browserRuntime'
+                if (projectPaths != (runtime ? [':offline-translation'] : []).toSet()) {
+                    throw new GradleException("Unexpected local modules " + projectPaths)
+                }
+                // Never build or read a local AAR. The adapter is checked at
+                // source level. Require every external artifact to resolve.
+                cfg.resolvedConfiguration.rethrowFailure()
+                def view = cfg.incoming.artifactView {
+                    componentFilter { id -> !(id instanceof ProjectComponentIdentifier) }
+                }
+                def rows = view.artifacts.artifacts.collect { art ->
+                    def file = art.file
+                    def digest = MessageDigest.getInstance('SHA-256')
+                    file.withInputStream { stream ->
+                        byte[] buffer = new byte[65536]
+                        int n
+                        while ((n = stream.read(buffer)) != -1) digest.update(buffer, 0, n)
+                    }
+                    [art.id.componentIdentifier, file.name, file.length(), digest.digest().encodeHex().toString()].join(' ')
+                }.sort()
+                rows.each { println("BROWSER_ARTIFACT " + cfg.name + " " + it) }
+                def sha = MessageDigest.getInstance('SHA-256').digest((rows.join('\n')+'\n').getBytes('UTF-8')).encodeHex().toString()
+                if (sha != expected[cfg.name]) {
+                    throw new GradleException("Unexpected browser artifacts for " + cfg.name + ": " + sha)
+                }
+                println("BROWSER_GRAPH " + cfg.name + " rows=" + rows.size() + " distinct=" + rows.toSet().size() + " sha256=" + sha)
+            }
+        }
+    }
+}

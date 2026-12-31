@@ -8,6 +8,16 @@ deps=${1:?provide the seven checked SDK and Maven inputs}
 tmp=${2:?provide an empty scratch directory}
 test -d "$tmp" && test ! -e "$tmp/main" && test ! -e "$tmp/stubs" || exit 1
 cp="$deps/okhttp-4.12.0.jar:$deps/okio-jvm-3.6.0.jar:$deps/kotlin-stdlib-1.9.10.jar:$deps/core.jar:$deps/android.jar"
+case ${3:-integrated} in
+  integrated) ;;
+  browser-only)
+    # Source selection is pinned and checked by browser-only/verify.sh.
+    src=$here/../../browser-only/browser/build/generated/browser/java
+    python3 -B "$here/../../browser-only/profile_sources.py" --check "$src"
+    cp="$deps/core.jar:$deps/android.jar"
+    ;;
+  *) echo "Unknown SDK source profile" >&2; exit 2 ;;
+esac
 mapfile -t files < <(find "$src" -name '*.java' |sort)
 # Compile against the Android Java API surface. Build a temporary java.base
 # descriptor and patch it with the original read-only SDK stubs so JDK 21 APIs cannot leak into this pass.

@@ -2,6 +2,8 @@
 
 ## OmniPaws 维护入口
 
+当前默认维护目标为 [浏览器与离线翻译](browser-only/README.md)。从仓库根目录运行 `bash original-core-addon/integrated-v05/browser-only/verify.sh "$DEPS"`。该独立配置移除了自有 API、Relay、网关界面与服务。原集成工程保留作回退和回归，不要将其误作浏览器配置。完整宿主的启动及监听行为、翻译模型和覆盖升级仍待独立验收。
+
 当前账号空间维护参见 [隔离与恢复](OGPROFILE01_MULTIPLE_ISOLATED_ACCOUNTS.md)、[网页权限与文件归属](OGWEBSEC01_FAIL_CLOSED_PERMISSIONS.md) 和 [长期验收指引 Q 节](../../QA_AGENT.md)。下文记录初始兼容层的历史构建背景。源码检查可从仓库根目录执行 `bash original-core-addon/integrated-v05/tools/account-isolation-tests/run.sh`。
 
 Source branch: original-core-addon; original immutable binary SHA-256 920919da7c1dd2ce05b4f1af5055fbbe412ba1773a6e5d1488c3c9d147ca835b.

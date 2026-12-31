@@ -1,0 +1,63 @@
+plugins { id 'com.android.library' }
+
+// Separate project. Never include the integrated Java directory as a fallback.
+def javaOutput = layout.buildDirectory.dir("generated/browser/java")
+def stage = tasks.register("stageBrowserSources") {
+    inputs.files("../profile_sources.py", "../shared.txt")
+    inputs.dir("../../library/src/main/java")
+    outputs.dir(javaOutput)
+    doLast {
+        def scratch = java.nio.file.Files.createTempDirectory(temporaryDir.toPath(), "profile").toFile()
+        def selected = new File(scratch, "java")
+        try {
+            project.exec { commandLine "python3", "-B", "../profile_sources.py", selected }
+            project.sync {
+                from selected
+                into javaOutput
+            }
+        } finally {
+            // Only our own temporary copy, never the library or user storage.
+            project.delete(scratch)
+        }
+    }
+}
+
+android {
+    namespace 'com.omnigate.integrated'
+    compileSdk 35
+    defaultConfig { minSdk 26 }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    sourceSets.main {
+        java.setSrcDirs([javaOutput])
+        res.setSrcDirs(["../../library/src/main/res"])
+    }
+}
+tasks.named("preBuild").configure { dependsOn stage }
+
+dependencies {
+    compileOnly('androidx.core:core:1.13.1') { transitive = false }
+}
+
+// Source distribution for the two independently compiled libraries. Do not
+// conflate AndroidX used only by the host-facing factory with ML Kit's graph.
+configurations {
+    browserRuntime {
+        canBeConsumed = false
+        canBeResolved = true
+    }
+}
+dependencies {
+    browserRuntime project(':offline-translation')
+    constraints {
+        // Keep the HTTP libraries selected by the reviewed joint graph.
+        browserRuntime 'com.squareup.okhttp3:okhttp:4.12.0'
+    }
+}
+gradle.projectsEvaluated {
+    def release = configurations.releaseRuntimeClasspath
+    configurations.browserRuntime.extendsFrom(release)
+    def androidRuntime = release.attributes
+    androidRuntime.keySet().each { key ->
+        configurations.browserRuntime.attributes.attribute(key, androidRuntime.getAttribute(key))
+    }
+}
