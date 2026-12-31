@@ -281,14 +281,14 @@ public abstract class BrowserActivity extends Activity {
         notes.close();
         cancelSelection();
         menu = new AlertDialog.Builder(this).setTitle("账号 " + slot() + " · " + lease.entry.name)
-                .setItems(new String[]{"离线翻译", "时区换算", "本站密码", "网站权限",
+                .setItems(new String[]{"翻译", "时区换算", "本站密码", "网站权限",
                         blocked ? "允许新请求" : "暂停新请求", "停止加载"}, (dialog, which) -> {
                     if (menu != dialog || !locallyForeground() || !owner() || web == null) return;
                     menu = null;
                     switch (which) {
                         case 0:
                             if (!tools.busy() && !documents.busy() && !sites.busy())
-                                translation.show(ui, () -> foreground && owner(), "", "");
+                                translation.show(ui, () -> locallyForeground() && owner(), () -> !blocked, "", "");
                             break;
                         case 1:
                             AlertDialog clock = ClockPanel.show(ui, app.registry(), lease,
@@ -337,7 +337,7 @@ public abstract class BrowserActivity extends Activity {
                     return;
                 }
                 mode.finish();
-                translation.show(ui, () -> interactive() && gate.owns(id.page, page()), preview, id.origin);
+                translation.show(ui, () -> interactive() && gate.owns(id.page, page()), () -> !blocked, preview, id.origin);
             });
         } catch (RuntimeException unavailable) {
             cancelSelection();

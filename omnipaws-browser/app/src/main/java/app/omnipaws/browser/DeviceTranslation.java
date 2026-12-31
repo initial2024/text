@@ -7,6 +7,7 @@ import android.view.translation.*;
 import java.util.Collections;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
+import java.util.function.BooleanSupplier;
 
 /** This class is loaded only on API 31+. Never requests model downloads. */
 @TargetApi(31)
@@ -24,6 +25,11 @@ final class DeviceTranslation implements Runnable {
     }
 
     static Runnable start(Activity activity, String text, boolean toChinese, Consumer<String> callback) {
+        return start(activity, text, toChinese, () -> true, callback);
+    }
+
+    static Runnable start(Activity activity, String text, boolean toChinese, BooleanSupplier stillAllowed,
+                          Consumer<String> callback) {
         DeviceTranslation job = new DeviceTranslation();
         job.receiver = callback;
         job.source = text;
@@ -48,6 +54,9 @@ final class DeviceTranslation implements Runnable {
                             job.translator = service;
                             if (job.cancellation.isCanceled()) { job.run(); return; }
                             try {
+                                // Android posts this callback to the main executor. Check the actual handoff,
+                                // not just the earlier asynchronous capability query.
+                                if (!stillAllowed.getAsBoolean()) { job.finish("系统翻译已取消"); return; }
                                 TranslationRequest request = new TranslationRequest.Builder()
                                         .setTranslationRequestValues(Collections.singletonList(
                                                 TranslationRequestValue.forText(job.source))).build();

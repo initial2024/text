@@ -53,7 +53,7 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$tmp/local.properties"
 python3 "$root/source-check/check-webview-merged.py" "$tmp/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
 classes="$tmp/app/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes/app/omnipaws/browser"
 count=$(find "$classes" -name '*.class' | wc -l)
-[ "$count" -eq 54 ]
+[ "$count" -eq 56 ]
 if find "$tmp" -type f \( -name '*.apk' -o -name '*.aab' -o -name '*.aar' \) -print -quit | grep -q .; then
  echo 'Unexpected package output' >&2; exit 1
 fi
