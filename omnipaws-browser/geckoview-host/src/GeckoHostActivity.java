@@ -53,6 +53,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private String lastLocation;
 
     private AlertDialog modal;
+    private GeckoManualTranslationPanel translation;
     private Consumer<Boolean> navigationAnswer;
     private GeckoBrowserState.Question navigationQuestion;
     private EditText noteDraft;
@@ -299,6 +300,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         ui.share(local, ui.button("邮箱备注", false, v -> showNotes(visit)), 0);
         ui.share(local, ui.button("时区换算", false, v -> clock(visit)), 8);
         ui.add(tools, local, 0);
+        ui.add(tools, ui.button("手动翻译", false, v -> translate(visit)), 6);
         ui.add(tools, ui.button("未接入功能说明", false, v -> unsupported(visit)), 6);
         tools.setVisibility(View.GONE); // every space starts with folded tools
         ui.add(root, tools, 0);
@@ -428,10 +430,40 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         trackModal(dialog); // already shown; initial conversion has no preference write
     }
 
+    private void translate(GeckoHostLifecycle.Visit visit) {
+        if (!free(visit) || lastGeneration < 0) return;
+        final long generation = lastGeneration;
+        final long epoch = ++toolEpoch;
+        GeckoManualTranslationPanel panel = new GeckoManualTranslationPanel(ui,
+                d -> toolEpoch == epoch && lastGeneration == generation && ownsModal(d, visit),
+                (d, render) -> renderTranslation(visit, generation, epoch, d, render));
+        translation = panel;
+        try { showModal(panel.dialog, panel.body); }
+        catch (RuntimeException unavailable) {
+            closeModal();
+            ui.notice("未能打开手动翻译");
+        }
+    }
+
+    private boolean renderTranslation(GeckoHostLifecycle.Visit visit, long generation, long epoch,
+                                      AlertDialog dialog, Runnable render) {
+        try {
+            spaces.whileActive(visit.lease, () -> {
+                if (toolEpoch != epoch || lastGeneration != generation || !locallyOwnsModal(dialog, visit))
+                    throw new IOException("expired translation");
+                render.run(); // Output TextView only; never acquire registry or call service in this closure.
+            });
+            return true;
+        } catch (IOException | RuntimeException unavailable) {
+            if (modal == dialog) closeModal();
+            return false;
+        }
+    }
+
     private void unsupported(GeckoHostLifecycle.Visit visit) {
         if (!free(visit)) return;
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("功能与验收边界")
-                .setMessage("仅基础 HTTPS 浏览、本机邮箱备注和本地时区换算。网站权限、文件上传下载、翻译、密码管理、扩展、代理和真实存储隔离尚未完成设备验收或迁移；不提供授权或登录自动化。")
+                .setMessage("仅基础 HTTPS 浏览、本机邮箱备注、本地时区换算和手动文本翻译。内置词条不需模型；Android 系统模型和服务网络行为尚未验收。网站权限、文件上传下载、网页选文翻译、密码管理、扩展、代理和真实存储隔离尚未完成设备验收或迁移；不提供授权或登录自动化。")
                 .setPositiveButton("关闭", null).create();
         showModal(dialog, null);
     }
@@ -610,6 +642,9 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private void closeModal() {
         toolEpoch++;
         noteLoading = false;
+        GeckoManualTranslationPanel priorTranslation = translation;
+        translation = null;
+        if (priorTranslation != null) priorTranslation.close();
         if (noteHide != null) main.removeCallbacks(noteHide);
         noteHide = null;
         if (noteDraft != null) noteDraft.getText().clear();

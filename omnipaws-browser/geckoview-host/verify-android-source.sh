@@ -25,7 +25,7 @@ export ANDROID_USER_HOME="$tmp/android-user"
 mkdir -p "$ANDROID_USER_HOME" "$tmp/probe/src/main/java/app/omnipaws/browser"
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$tmp/local.properties"
 app="$root/app/src/main/java/app/omnipaws/browser"
-cp "$app"/{Spaces,WebPolicy,Ui,ClockPanel,LocalTools,EmailNote,VaultKey}.java \
+cp "$app"/{Spaces,WebPolicy,Ui,ClockPanel,LocalTools,EmailNote,VaultKey,DeviceTranslation}.java \
    "$root/geckoview-probe/src/GeckoProbeOwnership.java" \
    "$root/geckoview-backend/src/"*.java "$root/geckoview-host/src/"*.java \
    "$tmp/probe/src/main/java/app/omnipaws/browser/"
@@ -36,7 +36,7 @@ cp "$app"/{Spaces,WebPolicy,Ui,ClockPanel,LocalTools,EmailNote,VaultKey}.java \
 python3 "$root/geckoview-host/check-merged-manifest.py" "$tmp/probe/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml" "$(cat "$root/geckoview-host/manifest-projection.sha256")"
 classes="$tmp/probe/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes/app/omnipaws/browser"
 count=$(find "$classes" -type f -name '*.class' | wc -l)
-[ "$count" -eq 38 ]
+[ "$count" -eq 43 ]
 if find "$tmp" -type f \( -name '*.apk' -o -name '*.aab' -o -name '*.aar' \) -print -quit | grep -q .; then
     echo 'Unexpected package output' >&2; exit 1
 fi
