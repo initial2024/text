@@ -10,7 +10,6 @@ import android.webkit.WebChromeClient.FileChooserParams;
 import java.io.*;
 import java.net.CookieHandler;
 import java.net.URL;
-import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.HttpsURLConnection;
 
 /** One user-confirmed action per page. No storage permission or persisted URI grants. */
@@ -33,12 +32,14 @@ final class DocumentFlow {
         final long stamp;
         final int code;
         final ValueCallback<Uri[]> upload;
+        final ExportOutcome outcome;
         Prompt(String page, long stamp, int code, ValueCallback<Uri[]> upload, String download) {
             this.page = page;
             this.stamp = stamp;
             this.code = code;
             this.upload = upload;
             this.download = download;
+            this.outcome = download == null ? null : new ExportOutcome();
         }
     }
 
@@ -54,16 +55,26 @@ final class DocumentFlow {
         confirmation = null;
         if (dialog != null) dialog.dismiss();
         Prompt p = pending;
-        if (p != null) reject(p);
+        if (p != null) {
+            reject(p);
+            if (p.outcome != null) notice(p.outcome.cancel());
+        }
         Export task = running;
-        if (task != null) task.cancelled.set(true);
+        if (task != null) notice(task.p.outcome.cancel());
+    }
+
+    private void notice(String feedback) {
+        // No names, URLs or path details in a notification that can survive a space switch.
+        if (feedback != null) ui.notice(feedback);
     }
 
     private void reject(Prompt p) {
         if (pending != p) return;
         pending = null;
         gate.take(p.code, p.stamp, p.page);
-        if (p.upload != null) p.upload.onReceiveValue(null);
+        if (p.upload != null) {
+            try { p.upload.onReceiveValue(null); } catch (RuntimeException gone) { /* The page may be destroyed. */ }
+        }
     }
 
     void upload(ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -110,7 +121,10 @@ final class DocumentFlow {
                     Intent choose = new Intent(upload ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
                             .addCategory(Intent.CATEGORY_OPENABLE).setType(upload ? "*/*" : "application/octet-stream");
                     if (!upload) choose.putExtra(Intent.EXTRA_TITLE, "OmniPaws-download");
-                    try { activity.startActivityForResult(choose, code); }
+                    try {
+                        activity.startActivityForResult(choose, code);
+                        if (p.outcome != null) p.outcome.pickerLaunched();
+                    }
                     catch (RuntimeException unavailable) { reject(p); ui.notice("系统文件选择器不可用"); }
                 }).show();
         confirmation.setOnDismissListener(d -> { if (confirmation == d) confirmation = null; });
@@ -131,22 +145,34 @@ final class DocumentFlow {
                     uri.getUserInfo() == null && data.getClipData() == null && (data.getFlags() & permission) != 0 &&
                     DocumentsContract.isDocumentUri(activity, uri) && live(p) && gate.returned(code, p.stamp, p.page);
         } catch (RuntimeException unavailable) { /* Reject unsolicited or malformed provider results. */ }
-        if (!valid) { reject(p); return; }
+        if (!valid) {
+            reject(p);
+            // RESULT_OK may already have created a target document even though ownership expired.
+            if (result == Activity.RESULT_OK && p.outcome != null) notice(p.outcome.cancel());
+            return;
+        }
         pending = null;
-        if (p.upload != null) { p.upload.onReceiveValue(new Uri[]{uri}); return; }
+        if (p.upload != null) {
+            try { p.upload.onReceiveValue(new Uri[]{uri}); }
+            catch (RuntimeException gone) { ui.notice("页面已关闭，未能确认选中的文件已交付"); }
+            return;
+        }
         Export task = new Export(p, uri);
         running = task;
-        new Thread(task, "paws-user-export").start();
+        try { new Thread(task, "paws-user-export").start(); }
+        catch (RuntimeException unavailable) {
+            running = null;
+            notice(p.outcome.finish(false));
+        }
     }
 
     private final class Export implements Runnable {
         final Prompt p;
         final Uri destination;
-        final AtomicBoolean cancelled = new AtomicBoolean();
         Export(Prompt prompt, Uri destination) { this.p = prompt; this.destination = destination; }
 
         boolean valid() {
-            return !cancelled.get() && running == this && gate.owns(p.stamp, p.page) && activity.owner();
+            return !p.outcome.cancelled() && running == this && gate.owns(p.stamp, p.page) && activity.owner();
         }
 
         @Override public void run() {
@@ -180,8 +206,10 @@ final class DocumentFlow {
                 activity.runOnUiThread(() -> {
                     if (running != this) return;
                     running = null;
-                    if (!cancelled.get() && activity.owner())
-                        ui.notice(done ? "已保存文件" : "保存中断，目标文件可能不完整");
+                    String feedback = p.outcome.finish(done);
+                    // A failure leaves a user-owned document behind; the generic warning
+                    // must not be lost when the old page is no longer active.
+                    if (!done || activity.owner()) notice(feedback);
                 });
             }
         }

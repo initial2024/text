@@ -51,6 +51,10 @@ public abstract class BrowserActivity extends Activity {
     private Ui ui;
     private WebView web;
     private EditText address;
+    private final AddressBarState addressState = new AddressBarState();
+    private LinearLayout addressStatus;
+    private TextView addressContext;
+    private boolean replacingAddress;
     private Button identity;
     private NoteBar notes;
     private AlertDialog menu;
@@ -148,6 +152,17 @@ public abstract class BrowserActivity extends Activity {
                     key.getKeyCode() == KeyEvent.KEYCODE_ENTER)) { go(); return true; }
             return false;
         });
+        address.setOnFocusChangeListener((v, focused) -> {
+            addressState.focus(focused);
+            refreshAddress();
+        });
+        address.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable value) {
+                if (!replacingAddress) { addressState.edited(); refreshAddress(); }
+            }
+        });
         ui.share(bar, address, 0);
         Button paste = ui.flat("粘贴", v -> pasteAddress());
         paste.setContentDescription("粘贴剪贴板中的网址，不自动访问");
@@ -158,6 +173,18 @@ public abstract class BrowserActivity extends Activity {
         p.setMarginStart(ui.dp(6));
         bar.addView(go, p);
         ui.add(root, bar, 0);
+        addressStatus = ui.box(true, 0);
+        addressStatus.setPadding(ui.dp(8), 0, ui.dp(8), 0);
+        addressContext = ui.text("", 12, ui.muted, false);
+        ui.share(addressStatus, addressContext, 0);
+        Button restore = ui.flat("恢复网页地址", v -> {
+            if (locallyForeground() && owner()) discardAddress();
+        });
+        restore.setContentDescription("取消本次地址编辑，恢复网页地址，不自动访问");
+        addressStatus.addView(restore);
+        addressStatus.setVisibility(View.GONE);
+        ui.add(root, addressStatus, 0);
+        refreshAddress();
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         root.addView(progress, -1, ui.dp(3));
         FrameLayout content = new FrameLayout(this);
@@ -203,14 +230,14 @@ public abstract class BrowserActivity extends Activity {
         LinearLayout controls = ui.box(true, 0);
         ui.share(controls, ui.flat("后退", v -> back()), 0);
         ui.share(controls, ui.flat("前进", v -> {
-            if (canTransfer() && web.canGoForward()) { invalidatePage(); web.goForward(); }
+            if (interactive() && web.canGoForward()) { discardAddress(); invalidatePage(); web.goForward(); }
             else ui.notice("没有可前进的页面");
         }), 0);
         Button home = ui.flat("主页", v -> leave());
         home.setContentDescription("关闭当前页面并返回账号主页");
         ui.share(controls, home, 0);
         ui.share(controls, ui.flat("刷新", v -> {
-            if (canTransfer() && WebPolicy.origin(page()) != null) { invalidatePage(); web.reload(); }
+            if (interactive() && WebPolicy.origin(page()) != null) { discardAddress(); invalidatePage(); web.reload(); }
         }), 0);
         Button utility = ui.flat("工具", v -> more());
         utility.setContentDescription("工具，含翻译、时区、密码、权限与网络");
@@ -219,7 +246,7 @@ public abstract class BrowserActivity extends Activity {
     }
 
     private void chooseAccount() {
-        if (!foreground || !owner()) return;
+        if (!locallyForeground() || !owner()) return;
         notes.close();
         cancelSelection();
         final java.util.List<Spaces.Entry> all;
@@ -233,7 +260,7 @@ public abstract class BrowserActivity extends Activity {
         names[all.size()] = "返回主页管理空间";
         menu = new AlertDialog.Builder(this).setTitle("切换会关闭当前页面")
                 .setItems(names, (d, i) -> {
-                    if (menu != d || !foreground || !owner()) return;
+                    if (menu != d || !locallyForeground() || !owner()) return;
                     if (i == all.size()) { leave(); return; }
                     Spaces.Entry next = all.get(i);
                     if (next.same(lease.entry)) return;
@@ -254,7 +281,7 @@ public abstract class BrowserActivity extends Activity {
     }
 
     private void pasteAddress() {
-        if (!foreground || !owner() || !hasWindowFocus()) return;
+        if (!locallyForeground() || !owner() || !hasWindowFocus()) return;
         try {
             android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
             android.content.ClipData data = clipboard.getPrimaryClip();
@@ -265,8 +292,9 @@ public abstract class BrowserActivity extends Activity {
                         (extras == null || !extras.getBoolean("android.content.extra.IS_SENSITIVE"))) {
                     String url = WebPolicy.paste(text.toString());
                     if (url != null && owner()) {
-                        address.setText(url);
                         address.requestFocus();
+                        addressState.edited();
+                        address.setText(url);
                         address.setSelection(url.length());
                         return;
                     }
@@ -277,7 +305,7 @@ public abstract class BrowserActivity extends Activity {
     }
 
     private void more() {
-        if (!foreground || !owner()) return;
+        if (!locallyForeground() || !owner()) return;
         notes.close();
         cancelSelection();
         menu = new AlertDialog.Builder(this).setTitle("账号 " + slot() + " · " + lease.entry.name)
@@ -300,7 +328,7 @@ public abstract class BrowserActivity extends Activity {
                         case 3: sites.manage(); break;
                         case 4: confirmPause(); break;
                         case 5:
-                            if (progress.getProgress() > 0) { invalidatePage(); web.stopLoading(); }
+                            if (progress.getProgress() > 0) { invalidatePage(); web.stopLoading(); progress.setProgress(0); }
                             break;
                         default: break;
                     }
@@ -411,7 +439,7 @@ public abstract class BrowserActivity extends Activity {
         menu = new AlertDialog.Builder(this).setTitle(next ? "暂停本空间的新请求？" : "允许本空间的新请求？")
                 .setMessage("只设置当前空间的 WebView 与 Service Worker，取消本应用中的当前文件操作。不会改变系统网络或其他应用。不能保证终止已有连接，也不提供代理。恢复后请手动刷新。")
                 .setNegativeButton("取消", null).setPositiveButton("确认", (d, i) -> {
-                    if (menu != d || !foreground || !owner()) return;
+                    if (menu != d || !locallyForeground() || !owner()) return;
                     try {
                         if (!prefs.edit().putBoolean("pause", next).commit()) throw new IOException();
                         applyPause(next);
@@ -421,13 +449,39 @@ public abstract class BrowserActivity extends Activity {
         menu.setOnDismissListener(d -> { if (menu == d) menu = null; });
     }
 
+    private void refreshAddress() {
+        if (addressStatus == null || address == null) return;
+        String replacement = addressState.replacement();
+        if (replacement != null && !replacement.contentEquals(address.getText())) {
+            replacingAddress = true;
+            try { address.setText(replacement); }
+            finally { replacingAddress = false; }
+            address.setError(null);
+        }
+        String site = addressState.committedOrigin();
+        addressStatus.setVisibility(addressState.holding() ? View.VISIBLE : View.GONE);
+        if (addressState.holding()) addressContext.setText(site == null
+                ? "待访问 · 当前网页未确认"
+                : "待访问 · 当前网页：" + site);
+    }
+
+    private void discardAddress() {
+        addressState.discard();
+        address.clearFocus();
+        if (web != null) web.requestFocus();
+        address.setError(null);
+        refreshAddress();
+    }
+
     private void go() {
-        if (!owner()) { finish(); return; }
+        if (!owner()) { leave(); return; }
+        if (!locallyForeground() || web == null) return;
         if (blocked) { ui.notice("请先允许新请求"); return; }
         String target = WebPolicy.address(address.getText().toString());
         if (target == null) { address.setError("请输入有效的 HTTPS 网址"); return; }
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(address.getWindowToken(), 0);
-        address.clearFocus();
+        addressState.submit(target);
+        discardAddress();
         welcome.setVisibility(View.GONE);
         invalidatePage();
         web.requestFocus();
@@ -436,6 +490,8 @@ public abstract class BrowserActivity extends Activity {
 
     private void invalidatePage() {
         gate.invalidate();
+        addressState.unconfirmed();
+        refreshAddress();
         documents.cancel();
         if (sites != null) sites.cancel();
         closeTools();
@@ -456,13 +512,14 @@ public abstract class BrowserActivity extends Activity {
             if (sites.sensitive()) { ui.notice("敏感授权页已结束，请重新进入空间"); leave(); return; }
             invalidatePage();
             if (blocked || !owner() || WebPolicy.origin(url) == null) { v.stopLoading(); return; }
-            address.clearFocus();
-            address.setText(url);
+            addressState.observe(url, false);
+            refreshAddress();
         }
         @Override public void onPageCommitVisible(WebView v, String url) {
             if (!ended && !blocked && url != null && url.equals(v.getUrl()) && owner()) {
                 gate.visible(url);
-                if (!address.hasFocus()) address.setText(url);
+                addressState.observe(url, gate.owns(gate.stamp(), url));
+                refreshAddress();
             }
         }
         @Override public void doUpdateVisitedHistory(WebView v, String url, boolean reload) {
@@ -473,7 +530,10 @@ public abstract class BrowserActivity extends Activity {
                 closeTools();
                 if (sites.sensitive()) { leave(); return; }
             }
-            if (!address.hasFocus() && WebPolicy.origin(url) != null) address.setText(url);
+            if (!blocked && owner()) {
+                addressState.observe(url, gate.owns(gate.stamp(), url));
+                refreshAddress();
+            }
         }
         @Override public void onReceivedSslError(WebView v, SslErrorHandler handler, SslError error) {
             handler.cancel();
@@ -545,7 +605,10 @@ public abstract class BrowserActivity extends Activity {
             if (sites != null) sites.pause();
             if (documents != null) documents.pause();
             if (sites != null && sites.sensitive()) leave();
-        } else if (foreground && sites != null) sites.resume();
+        } else if (foreground && sites != null) {
+            if (owner()) sites.resume();
+            else leave();
+        }
     }
 
     @Override protected void onPause() {
@@ -566,7 +629,8 @@ public abstract class BrowserActivity extends Activity {
     }
 
     private void back() {
-        if (canTransfer() && web.canGoBack()) { invalidatePage(); web.goBack(); }
+        if (!locallyForeground()) return;
+        if (interactive() && web != null && web.canGoBack()) { discardAddress(); invalidatePage(); web.goBack(); }
         else leave();
     }
 
