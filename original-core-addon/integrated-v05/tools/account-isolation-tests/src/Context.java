@@ -14,7 +14,12 @@ public class Context {
  public File getNoBackupFilesDir(){return dir("app");}
  public boolean stopService(Intent i){return true;}
  public void startActivity(Intent i){throw new AssertionError();}
- public Context getContentResolver(){return this;}
+ public Context resolver=this;
+ public Context getContentResolver(){return resolver;}
+ public String getType(android.net.Uri u){throw new AssertionError();}
+ public android.database.Cursor query(android.net.Uri u,String[] projection,String s,String[] args,String order){
+  throw new AssertionError();
+ }
  public java.util.function.Supplier<OutputStream> output;
  public OutputStream openOutputStream(android.net.Uri u,String mode){
   if(output==null)throw new AssertionError();

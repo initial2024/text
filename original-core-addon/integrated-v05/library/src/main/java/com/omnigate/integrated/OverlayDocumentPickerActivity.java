@@ -64,6 +64,7 @@ public final class OverlayDocumentPickerActivity extends Activity {
         final String mime;
         try{mime=getContentResolver().getType(uri);}
         catch(RuntimeException denied){OverlayAttachmentDraft.cancelPick(token,"无法读取文件类型");finish();return;}
+        if(!OverlayAttachmentDraft.validPick(token)){finish();return;}
         String name = "attachment";
         try (Cursor c = getContentResolver().query(uri,
                 new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
@@ -79,26 +80,49 @@ public final class OverlayDocumentPickerActivity extends Activity {
             }
         } catch (Exception ignored) {}
         final String fileName = name;
-        OverlayAttachmentDraft.report("正在读取选中的文件…");
+        if(!OverlayAttachmentDraft.markReading(token)){finish();return;}
         new Thread(() -> {
-            try (InputStream input = getContentResolver().openInputStream(uri)) {
-                if (input == null) throw new java.io.IOException("文件不可读");
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int count;
-                while ((count = input.read(buf)) >= 0) {
-                    if (bytes.size() + count > LIMIT) throw new java.io.IOException("文件超过 8 MiB");
-                    bytes.write(buf,0,count);
-                }
-                byte[] selected=bytes.toByteArray();
-                try{
-                    if(!OverlayAttachmentDraft.select(token,selected,fileName,mime))
-                        OverlayAttachmentDraft.cancelPick(token,"会话已变化，未接受文件");
-                }finally{java.util.Arrays.fill(selected,(byte)0);}
+            try {
+                readSelection(uri,fileName,mime);
             } catch (Exception e) {
                 OverlayAttachmentDraft.cancelPick(token,"读取失败：" + e.getClass().getSimpleName());
+            } finally {
+                runOnUiThread(this::finish);
             }
-            runOnUiThread(this::finish);
         },"omnigate-file-read").start();
+    }
+
+    private void readSelection(Uri uri,String fileName,String mime) throws java.io.IOException {
+        long revision=MainAccountTargetStore.revision();
+        if(!OverlayAttachmentDraft.validPick(token))return;
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new java.io.IOException("文件不可读");
+            if(!OverlayAttachmentDraft.validPick(token))return;
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int nextCheck=0;
+            long checkedAt=System.nanoTime();
+            while(true) {
+                int count=input.read(buf);
+                // Clear, supersession and durable target changes invalidate every chunk.
+                if(!OverlayAttachmentDraft.pending(token)||revision!=MainAccountTargetStore.revision())return;
+                if(count<0)break;
+                if(count==0||count>LIMIT-bytes.size())throw new java.io.IOException("文件读取无效或超过 8 MiB");
+                // Native ownership checks can involve the UI thread and the local
+                // listener. Recheck on first data, then by size or elapsed time.
+                if(bytes.size()+count>=nextCheck||System.nanoTime()-checkedAt>=500_000_000L){
+                    if(!OverlayAttachmentDraft.validPick(token))return;
+                    nextCheck=bytes.size()+count+1024*1024;
+                    checkedAt=System.nanoTime();
+                }
+                bytes.write(buf,0,count);
+            }
+            if(!OverlayAttachmentDraft.validPick(token))return;
+            byte[] selected=bytes.toByteArray();
+            try{
+                if(!OverlayAttachmentDraft.select(token,selected,fileName,mime))
+                    OverlayAttachmentDraft.cancelPick(token,"会话已变化，未接受文件");
+            }finally{java.util.Arrays.fill(selected,(byte)0);}
+        }
     }
 }

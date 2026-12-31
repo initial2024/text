@@ -12,7 +12,9 @@ else
   compiler=(java -Xmx512m -XX:ActiveProcessorCount=2 -m jdk.compiler/com.sun.tools.javac.Main)
 fi
 "${compiler[@]}" -proc:none -encoding UTF-8 -d "$out" \
- "$p"/{AccountBrowserStore,AccountBrowserSlots,AccountClockFormat,VoluntaryAccountBudget,SlidingHourAcknowledgements,MainAccountRequestGuard,MainAccountTargetStore,MainAccountRoutePolicy,NativeGeckoContextInspector,ProviderRiskScopes,OverlayAttachmentDraft,OverlayTextClient}.java \
- "$f"/{Activity,Service,Context,SharedPreferences,Intent,Uri,Bundle,Looper,Handler,GeckoSession,GeckoResult,Log}.java \
- "$here/src"/{HostFakes,ScopeCompatTest}.java "$here/src/org/json/"*.java
+ "$p"/{AccountBrowserStore,AccountBrowserSlots,AccountClockFormat,VoluntaryAccountBudget,SlidingHourAcknowledgements,MainAccountRequestGuard,MainAccountTargetStore,MainAccountRoutePolicy,NativeGeckoContextInspector,ProviderRiskScopes,OverlayAttachmentDraft,OverlayTextClient,OverlayDocumentPickerActivity}.java \
+ "$f"/{Activity,Service,Context,Cursor,SharedPreferences,Intent,Uri,Bundle,Looper,Handler,GeckoSession,GeckoResult,Log}.java \
+ "$here/src"/{HostFakes,ScopeCompatTest,DraftLifetimeTest,OpenableColumns,R,PickerLifetimeTest}.java "$here/src/org/json/"*.java
 java -cp "$out" com.omnigate.integrated.ScopeCompatTest
+java -cp "$out" com.omnigate.integrated.DraftLifetimeTest
+java -Xmx192m -cp "$out" com.omnigate.integrated.PickerLifetimeTest

@@ -21,11 +21,19 @@ public final class OverlayAttachmentDraft {
     private static MainAccountRequestGuard.Ticket pendingOwner,owner;
     private static long generation;
 
-    static synchronized String beginPick(MainAccountRequestGuard.Binding binding){
-        pending=java.util.UUID.randomUUID().toString();
-        pendingOwner=new MainAccountRequestGuard.Ticket(binding);
-        generation++;
-        return pending;
+    // Resolving native ownership can wait on the UI thread. Check outside
+    // the monitor, then discard work superseded during that check.
+    private static synchronized long version(){return generation;}
+    static String beginPick(MainAccountRequestGuard.Binding binding){
+        long before=version();
+        if(binding==null||!binding.current())return null;
+        synchronized(OverlayAttachmentDraft.class){
+            if(before!=generation)return null;
+            pending=java.util.UUID.randomUUID().toString();
+            pendingOwner=new MainAccountRequestGuard.Ticket(binding);
+            generation++;
+            return pending;
+        }
     }
     static boolean validPick(String token){
         MainAccountRequestGuard.Ticket ticket;
@@ -35,7 +43,15 @@ public final class OverlayAttachmentDraft {
         }
         return ticket.current()&&pending(token);
     }
-    private static synchronized boolean pending(String token){return token.equals(pending);}
+    static synchronized boolean pending(String token){return token!=null&&token.equals(pending);}
+    static boolean markReading(String token){
+        if(!validPick(token))return false;
+        synchronized(OverlayAttachmentDraft.class){
+            if(!pending(token))return false;
+            report("正在读取选中的文件…");
+            return true;
+        }
+    }
     static synchronized void cancelPick(String token,String message){
         if(token==null||!token.equals(pending))return;
         pending=null;pendingOwner=null;report(message);
@@ -59,7 +75,7 @@ public final class OverlayAttachmentDraft {
         private Submission(MainAccountRequestGuard.Binding binding){
             ticket=owner;
             bytes=Arrays.copyOf(content,content.length);
-            name=fileName;type=mime;question=prompt(binding);version=generation;
+            name=fileName;type=mime;question=promptLocked(binding);version=generation;
         }
         boolean current(){
             synchronized(OverlayAttachmentDraft.class){return version==generation&&pending==null;}
@@ -80,10 +96,16 @@ public final class OverlayAttachmentDraft {
             }
         }
     }
-    static synchronized Submission snapshot(MainAccountRequestGuard.Binding binding){
-        if(content==null||pending!=null||owner==null||!owner.matches(binding))return null;
-        setReply("");
-        return new Submission(binding);
+    static Submission snapshot(MainAccountRequestGuard.Binding binding){
+        long before=version();
+        if(binding==null||!binding.current())return null;
+        synchronized(OverlayAttachmentDraft.class){
+            if(before!=generation||content==null||pending!=null||owner==null||!owner.matches(binding))
+                return null;
+            OverlayTextClient.forgetAttachmentReply(owner);
+            setReply("");
+            return new Submission(binding);
+        }
     }
     private static void replace(byte[] data, String name, String type) {
         if (data == null || data.length == 0 || data.length > 8*1024*1024)
@@ -98,6 +120,7 @@ public final class OverlayAttachmentDraft {
     }
 
     private static void clearBytes() {
+        OverlayTextClient.forgetAttachmentReply(owner);
         if (content != null) Arrays.fill(content, (byte)0);
         content = null;
     }
@@ -165,11 +188,21 @@ public final class OverlayAttachmentDraft {
         replyTruncated=length<replySourceChars;
         revision++;
     }
-    static synchronized String prompt(MainAccountRequestGuard.Binding binding) {
+    private static String promptLocked(MainAccountRequestGuard.Binding binding) {
         return prompt==null?DEFAULT_PROMPT:prompt.read(binding,DEFAULT_PROMPT);
     }
-    static synchronized void setPrompt(String s,MainAccountRequestGuard.Ticket editor) {
-        if(s!=null&&editor!=null)
+    static String prompt(MainAccountRequestGuard.Binding binding) {
+        if(binding==null||!binding.current())return DEFAULT_PROMPT;
+        synchronized(OverlayAttachmentDraft.class){return promptLocked(binding);}
+    }
+    static void setPrompt(String s,MainAccountRequestGuard.Ticket editor) {
+        MainAccountRequestGuard.ScopedText previous;
+        long before;
+        synchronized(OverlayAttachmentDraft.class){previous=prompt;before=generation;}
+        if(s==null||editor==null||!editor.current())return;
+        synchronized(OverlayAttachmentDraft.class){
+            if(previous!=prompt||before!=generation)return;
             prompt=new MainAccountRequestGuard.ScopedText(editor,s.substring(0,Math.min(s.length(),1200)));
+        }
     }
 }

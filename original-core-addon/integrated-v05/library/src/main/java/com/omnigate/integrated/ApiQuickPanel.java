@@ -694,11 +694,16 @@ public final class ApiQuickPanel {
             LinearLayout row=horizontal(body,6);
             Button choose=button("选图片 / 文件",false),clear=button("清除",false);
             addHalf(row,choose);addHalf(row,clear);
+            var current=MainAccountRequestGuard.selected();
+            editor=current==null?null:new MainAccountRequestGuard.Ticket(current);
+            var fileEditor=editor;
             choose.setOnClickListener(v->{
-                if(prompt!=null)OverlayAttachmentDraft.setPrompt(prompt.getText().toString(),editor);
-                var binding=MainAccountRequestGuard.bind(ProviderRiskScopes.fromModel(OriginalCoreBridge.activeProviderModel()));
-                if(editor==null||!editor.matches(binding)){OverlayAttachmentDraft.report("请先确认当前原版会话，再选择文件");return;}
+                if(fileEditor!=editor)return;
+                var binding=MainAccountRequestGuard.selected();
+                if(fileEditor==null||!fileEditor.matches(binding)){OverlayAttachmentDraft.report("请先确认当前原版会话，再选择文件");return;}
+                if(prompt!=null)OverlayAttachmentDraft.setPrompt(prompt.getText().toString(),fileEditor);
                 String token=OverlayAttachmentDraft.beginPick(binding);
+                if(token==null)return;
                 try {
                     Intent picker=new Intent(activity,OverlayDocumentPickerActivity.class);
                     picker.putExtra(OverlayDocumentPickerActivity.TOKEN,token);
@@ -707,10 +712,7 @@ public final class ApiQuickPanel {
                 catch(RuntimeException ex){OverlayAttachmentDraft.cancelPick(token,
                     "文件选择器打开失败："+ex.getClass().getSimpleName());}
             });
-            clear.setOnClickListener(v->{OverlayAttachmentDraft.clear();render();});
-            var current=MainAccountRequestGuard.selected();
-            editor=current==null?null:new MainAccountRequestGuard.Ticket(current);
-            var fileEditor=editor;
+            clear.setOnClickListener(v->{if(fileEditor!=editor)return;OverlayAttachmentDraft.clear();render();});
             prompt=new AccountInput(activity,()->fileEditor==editor&&editorCurrent());
             prompt.setSingleLine(false);prompt.setMaxLines(2);
             prompt.setTextSize(12);

@@ -40,7 +40,8 @@ public final class OverlayTextClient {
     public static boolean isSending() { return SENDING.get(); }
     static String draft(MainAccountRequestGuard.Binding binding) {
         var saved=draft;
-        return saved==null?DEFAULT_DRAFT:saved.read(binding,DEFAULT_DRAFT);
+        return saved!=null&&binding!=null&&binding.current()&&saved==draft
+            ?saved.read(binding,DEFAULT_DRAFT):DEFAULT_DRAFT;
     }
     public static String status() {
         var saved=status;
@@ -71,26 +72,44 @@ public final class OverlayTextClient {
         // AttachmentDraft owns the exact verified copy text; do not store a
         // shorter secondary 8k preview as the source for "Copy".
         // Delegate to the draft so Clear also invalidates the text tab's copy.
-        response=new MainAccountRequestGuard.ScopedText(owner,"");
         var info=OverlayAttachmentDraft.metadataFor(owner);
-        status=new MainAccountRequestGuard.ScopedText(owner,"附件回复（"+evidence+"）；已接收 "+
-            info.stored+" / "+info.source+" 字符"+
-            (info.truncated?" [已截断]":" [未截断]")+
-            "。复制完整回复不代表纯文本 HTTP 200。");
+        synchronized(OverlayTextClient.class){
+            response=new MainAccountRequestGuard.ScopedText(owner,"");
+            status=new MainAccountRequestGuard.ScopedText(owner,"附件回复（"+evidence+"）；已接收 "+
+                info.stored+" / "+info.source+" 字符"+
+                (info.truncated?" [已截断]":" [未截断]")+
+                "。复制完整回复不代表纯文本 HTTP 200。");
+            revision++;
+        }
+    }
+
+    // Only an attachment uses a non-null, empty response as a pointer.
+    // Keep a newer plain text answer and the independent HTTP receipt.
+    // Never acquire the draft lock or query native ownership under this lock.
+    static synchronized void forgetAttachmentReply(MainAccountRequestGuard.Ticket owner){
+        if(response==null||response.owner!=owner||!response.text.isEmpty())return;
+        response=null;
+        status=null;
         revision++;
     }
 
     static void setDraft(String input,MainAccountRequestGuard.Ticket editor) {
-        if(input!=null&&editor!=null)
+        var previous=draft;
+        if(input==null||editor==null||!editor.current())return;
+        synchronized(OverlayTextClient.class){
+            if(previous!=draft)return;
             draft=new MainAccountRequestGuard.ScopedText(editor,input.substring(0,Math.min(input.length(),3000)));
+        }
     }
     private static void report(MainAccountRequestGuard.Ticket owner,String model,
             String state,String body,int http,boolean ok) {
         if(owner==null||!owner.current())return;
-        status=new MainAccountRequestGuard.ScopedText(owner,state);
-        response=body.isEmpty()?null:new MainAccountRequestGuard.ScopedText(owner,body);
-        receipt=new Receipt(owner,model,http,ok);
-        revision++;
+        synchronized(OverlayTextClient.class){
+            status=new MainAccountRequestGuard.ScopedText(owner,state);
+            response=body.isEmpty()?null:new MainAccountRequestGuard.ScopedText(owner,body);
+            receipt=new Receipt(owner,model,http,ok);
+            revision++;
+        }
     }
     private static String reject(MainAccountRequestGuard.Ticket editor,String model,String message){
         // Preserve a genuine current owner's failed receipt; an obsolete

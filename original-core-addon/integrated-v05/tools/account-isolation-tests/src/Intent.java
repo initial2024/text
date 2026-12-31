@@ -1,7 +1,8 @@
 package android.content;
 import java.util.*;
 public class Intent {
- public static final int FLAG_ACTIVITY_NEW_TASK=1;
+ public static final int FLAG_ACTIVITY_NEW_TASK=1,FLAG_GRANT_READ_URI_PERMISSION=2;
+ public static final String ACTION_OPEN_DOCUMENT="open_document";
  public static final String EXTRA_TITLE="title",CATEGORY_OPENABLE="open",ACTION_CREATE_DOCUMENT="create";
  private final Map<String,Object> m=new HashMap<>();
  public Intent(Context c,Class<?> t){}

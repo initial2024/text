@@ -5,7 +5,12 @@ import android.content.Context;
 /** Only the native owner discovery seam is simulated. */
 final class OverlayTextClient {
     static int deliveries;
+    static MainAccountRequestGuard.Ticket displayed;
+    static void forgetAttachmentReply(MainAccountRequestGuard.Ticket ticket){
+        if(displayed==ticket)displayed=null;
+    }
     static void presentAttachmentReply(String text,String evidence,MainAccountRequestGuard.Ticket ticket){
+        displayed=ticket;
         deliveries++;
     }
 }
