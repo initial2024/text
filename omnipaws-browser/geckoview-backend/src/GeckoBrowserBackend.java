@@ -21,7 +21,7 @@ import org.mozilla.geckoview.WebResponse;
 
 /**
  * Optional ordinary HTTPS source backend for a future native browser host.
- * No Activity, manifest, Gradle app source set, deployment or runtime entry point.
+ * Not in an active manifest or Gradle app source set; an optional host remains unregistered.
  * Do not run this with the synthetic GeckoCompileProbe or the existing WebView app.
  * A future host must handle lifecycle/visible view, secure window and user controls.
  */
@@ -36,6 +36,9 @@ final class GeckoBrowserBackend {
         default void confirmNavigation(GeckoBrowserState.Question question, Consumer<Boolean> answer) {
             answer.accept(false);
         }
+
+        // Close exactly the matching host confirmation after answer, cancellation or timeout.
+        default void onNavigationEnded(GeckoBrowserState.Question question) {}
 
         // Explicit notice of a rejected request, NOT a permission-grant or OS request UI.
         // No permission in this backend is implemented until real device gates pass.
@@ -241,6 +244,7 @@ final class GeckoBrowserBackend {
             closeBound(request.binding, request.session);
             return;
         }
+        try { host.onNavigationEnded(request.question); } catch (RuntimeException ignored) {}
         if (allow) publish(request.binding, request.session);
     }
 
@@ -422,7 +426,7 @@ final class GeckoBrowserBackend {
     }
 
     // Required on actual host pause/detach/switch/destroy, before activating another registered space.
-    // Not yet integrated into an Android Activity. Does not clear cookies, profile or registry.
+    // An unregistered host may call this; no data, profile or registry clearing.
     boolean close() {
         uiThread();
         GeckoBrowserState.Binding previous = binding;

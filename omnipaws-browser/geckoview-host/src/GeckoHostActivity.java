@@ -1,0 +1,660 @@
+package app.omnipaws.browser;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Application;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.*;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.util.List;
+import java.util.function.Consumer;
+import javax.crypto.SecretKey;
+import org.mozilla.geckoview.GeckoView;
+
+/**
+ * Future opt-in GeckoView native host. Not in the WebView app's source set or manifest.
+ * A separately reviewed application/manifest must use the distinct app ID below,
+ * the default process and minSdk >= 28. No old app storage or login import.
+ */
+public final class GeckoHostActivity extends Activity implements GeckoBrowserBackend.Host {
+    static final String EXPERIMENTAL_APP_ID = "app.omnipaws.geckobrowser";
+    private static GeckoHostActivity processActivity;
+    private static final long REVEAL_MS = 15000L;
+
+    private enum NoteAction { EDIT, SHOW, COPY, CLEAR }
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Ui ui;
+    private Spaces spaces;
+    private GeckoHostLifecycle life;
+    private GeckoBrowserBackend backend;
+    private boolean opening, openingClosed, closing;
+    private FrameLayout viewport;
+    private EditText address;
+    private LinearLayout tools;
+    private Button fold, back, forward, reload, stop;
+    private TextView reported, status;
+    private ProgressBar progress;
+    private long lastGeneration = -1L;
+    private String lastLocation;
+
+    private AlertDialog modal;
+    private Consumer<Boolean> navigationAnswer;
+    private GeckoBrowserState.Question navigationQuestion;
+    private EditText noteDraft;
+    private TextView revealedNote;
+    private Runnable noteHide;
+    private long toolEpoch;
+    private boolean noteLoading, permissionNoticeShown;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (!EXPERIMENTAL_APP_ID.equals(getPackageName()) ||
+                !EXPERIMENTAL_APP_ID.equals(Application.getProcessName()) ||
+                (processActivity != null && processActivity != this)) {
+            finish();
+            return;
+        }
+        processActivity = this;
+        ui = new Ui(this);
+        // Only this distinct future application's private directory; never the WebView app.
+        spaces = new Spaces(getNoBackupFilesDir());
+        life = new GeckoHostLifecycle(spaces, Build.VERSION.SDK_INT < 29);
+        renderHall();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (life == null) return;
+        life.resumed(true);
+        if (life.visit() == null) renderHall(); // never auto-resume a browsing session
+    }
+
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        if (life == null) return;
+        life.top(top);
+        if (!top) endVisit(false, true, false);
+        else if (life.visible() && life.visit() == null) renderHall();
+    }
+
+    @Override protected void onPause() {
+        if (life != null) {
+            life.resumed(false);
+            endVisit(false, true, false);
+        }
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (life != null) {
+            life.destroyed();
+            endVisit(false, true, false);
+        }
+        if (processActivity == this) processActivity = null;
+        super.onDestroy();
+    }
+
+    @Override public void onBackPressed() {
+        if (life != null && life.visit() != null) {
+            GeckoBrowserState.Snapshot current = backend == null ? null : backend.snapshot();
+            if (current != null && current.back && runStep(life.visit(), 0)) return;
+            endVisit(false, true, true);
+        } else super.onBackPressed();
+    }
+
+    @Override public boolean foreground() {
+        // A native AlertDialog may take Activity window focus without changing lifecycle.
+        return life != null && !closing && life.locallyCurrent(life.visit()) && !isFinishing();
+    }
+
+    private boolean current(GeckoHostLifecycle.Visit visit) {
+        return life != null && !closing && !isFinishing() && life.current(visit);
+    }
+
+    private boolean free(GeckoHostLifecycle.Visit visit) {
+        return current(visit) && modal == null && !noteLoading && hasWindowFocus();
+    }
+
+    private void secureRoot(LinearLayout root) {
+        root.setSaveEnabled(false);
+        root.setSaveFromParentEnabled(false);
+        ui.secure(root);
+    }
+
+    private void renderHall() {
+        if (life == null || life.visit() != null || closing) return;
+        LinearLayout root = ui.box(false, 0);
+        secureRoot(root);
+        ScrollView scroll = new ScrollView(this);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+        LinearLayout cards = ui.box(false, 16);
+        scroll.addView(cards);
+        ui.add(cards, ui.text("OmniPaws · GeckoView", 22, ui.teal, true), 8);
+        ui.add(cards, ui.text("手动选择本机空间；不会迁移或读取旧版账号。", 14, ui.muted, false), 8);
+        if (life.blocked()) {
+            ui.add(cards, ui.text("引擎或归属释放未确认。本次进程不再打开空间，请退出后核查。", 16, ui.ink, true), 18);
+            ui.add(cards, ui.button("退出", false, v -> finish()), 12);
+            return;
+        }
+        final List<Spaces.Entry> entries;
+        try { entries = spaces.list(); }
+        catch (IOException | RuntimeException unavailable) {
+            ui.add(cards, ui.text("本机登记不可用，未打开浏览空间。", 16, ui.ink, true), 16);
+            ui.add(cards, ui.button("重新检查", true, v -> renderHall()), 12);
+            return;
+        }
+        ui.add(cards, ui.text("空间 " + entries.size() + " / " + Spaces.LIMIT, 14, ui.teal, true), 14);
+        for (Spaces.Entry entry : entries) {
+            LinearLayout row = ui.box(true, 8);
+            row.setBackground(ui.shape(ui.surface, 14));
+            TextView name = ui.text("账号 " + entry.slot + " · " + entry.name, 15, ui.ink, true);
+            name.setMaxLines(2);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            ui.share(row, name, 0);
+            Button enter = ui.button("进入", true, v -> openSpace(entry));
+            enter.setContentDescription("手动进入账号 " + entry.slot);
+            row.addView(enter);
+            ui.add(cards, row, 8);
+        }
+        if (entries.size() < Spaces.LIMIT)
+            ui.add(cards, ui.button("＋ 新建空间", false, v -> createSpace()), 12);
+        ui.add(cards, ui.text("本版本入口尚未通过设备验收。仅提供基础浏览和本地工具，其他功能等待迁移。", 13, ui.muted, false), 16);
+    }
+
+    private void createSpace() {
+        if (!life.maySelect() || modal != null || !hasWindowFocus()) return;
+        LinearLayout body = ui.box(false, 16);
+        EditText input = ui.field("空间别名，不填写敏感信息");
+        input.setSingleLine(true);
+        ui.add(body, input, 0);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("新建空间").setView(body)
+                .setPositiveButton("创建", null).setNegativeButton("取消", null).create();
+        noteDraft = input;
+        showModal(dialog, body);
+        Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        confirm.setFilterTouchesWhenObscured(true);
+        confirm.setOnClickListener(v -> {
+            if (modal != dialog || !dialog.isShowing() || !life.maySelect()) return;
+            try {
+                spaces.create(input.getText().toString());
+                closeModal();
+                renderHall();
+            } catch (IllegalArgumentException invalid) {
+                input.setError("请输入不重复的名称，最多24字符");
+            } catch (IOException | RuntimeException unavailable) {
+                closeModal();
+                ui.notice("无法确认登记，请重新检查");
+                renderHall();
+            }
+        });
+    }
+
+    private void openSpace(Spaces.Entry entry) {
+        if (!life.maySelect() || modal != null || !hasWindowFocus()) return;
+        final GeckoHostLifecycle.Visit visit;
+        try { visit = life.enter(entry); }
+        catch (IOException | RuntimeException unavailable) {
+            ui.notice("未能确认当前空间");
+            return;
+        }
+        opening = true;
+        openingClosed = false;
+        try {
+            renderBrowser(visit);
+            GeckoBrowserBackend chosen = new GeckoBrowserBackend(spaces, this);
+            backend = chosen;
+            GeckoView engine = chosen.open(this, visit.lease);
+            if (openingClosed || backend != chosen || !current(visit))
+                throw new IOException("space expired while opening");
+            engine.setSaveEnabled(false);
+            engine.setSaveFromParentEnabled(false);
+            viewport.addView(engine, new FrameLayout.LayoutParams(-1, -1));
+            GeckoBrowserState.Snapshot snapshot = chosen.snapshot();
+            if (snapshot != null) onState(snapshot);
+        } catch (IOException | RuntimeException | LinkageError unavailable) {
+            endVisit(openingClosed, false, true);
+            ui.notice("引擎未能安全打开，本进程已停止继续");
+        } finally {
+            opening = false;
+            openingClosed = false;
+        }
+    }
+
+    private void renderBrowser(GeckoHostLifecycle.Visit visit) {
+        lastGeneration = -1L;
+        lastLocation = null;
+        permissionNoticeShown = false;
+        LinearLayout root = ui.box(false, 0);
+        LinearLayout accountRow = ui.box(true, 4);
+        Button account = ui.flat("账号 " + visit.lease.entry.slot, v -> {
+            if (current(visit)) endVisit(false, true, true);
+        });
+        account.setContentDescription("账号 " + visit.lease.entry.slot + "，关闭本空间返回选择");
+        accountRow.addView(account);
+        TextView alias = ui.text(visit.lease.entry.name, 14, ui.muted, false);
+        alias.setSingleLine(true);
+        alias.setEllipsize(TextUtils.TruncateAt.END);
+        ui.share(accountRow, alias, 4);
+        fold = ui.flat("工具 ▾", v -> {
+            if (!free(visit)) return;
+            boolean show = tools.getVisibility() != View.VISIBLE;
+            tools.setVisibility(show ? View.VISIBLE : View.GONE);
+            fold.setText(show ? "工具 ▴" : "工具 ▾");
+        });
+        accountRow.addView(fold);
+        ui.add(root, accountRow, 0);
+
+        LinearLayout urlRow = ui.box(true, 4);
+        address = ui.field("手动输入 HTTPS 网址");
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI |
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        address.setSingleLine(true);
+        address.setTextDirection(View.TEXT_DIRECTION_LTR);
+        address.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        address.setOnFocusChangeListener((field, focused) -> {
+            if (!focused && address == field && current(visit) && lastLocation != null)
+                address.setText(lastLocation);
+        });
+        address.setOnEditorActionListener((v, action, key) -> {
+            if (action == EditorInfo.IME_ACTION_GO ||
+                    (key != null && key.getKeyCode() == KeyEvent.KEYCODE_ENTER && key.getAction() == KeyEvent.ACTION_DOWN)) {
+                go(visit);
+                return true;
+            }
+            return false;
+        });
+        ui.share(urlRow, address, 0);
+        Button go = ui.button("前往", true, v -> go(visit));
+        urlRow.addView(go);
+        ui.add(root, urlRow, 0);
+
+        LinearLayout navigation = ui.box(true, 0);
+        back = ui.flat("后退", v -> runStep(visit, 0));
+        forward = ui.flat("前进", v -> runStep(visit, 1));
+        reload = ui.flat("刷新", v -> runStep(visit, 2));
+        stop = ui.flat("停止", v -> runStep(visit, 3));
+        for (Button b : new Button[]{back, forward, reload, stop}) {
+            b.setEnabled(false);
+            ui.share(navigation, b, 0);
+        }
+        ui.add(root, navigation, 0);
+
+        tools = ui.box(false, 6);
+        LinearLayout local = ui.box(true, 0);
+        ui.share(local, ui.button("邮箱备注", false, v -> showNotes(visit)), 0);
+        ui.share(local, ui.button("时区换算", false, v -> clock(visit)), 8);
+        ui.add(tools, local, 0);
+        ui.add(tools, ui.button("未接入功能说明", false, v -> unsupported(visit)), 6);
+        tools.setVisibility(View.GONE); // every space starts with folded tools
+        ui.add(root, tools, 0);
+
+        reported = ui.text("当前：尚无网页", 13, ui.teal, false);
+        reported.setSingleLine(true);
+        reported.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        ui.add(root, reported, 2);
+        status = ui.text("等待手动输入", 12, ui.muted, false);
+        ui.add(root, status, 0);
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setVisibility(View.GONE);
+        root.addView(progress, new LinearLayout.LayoutParams(-1, ui.dp(3)));
+        viewport = new FrameLayout(this);
+        root.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
+        secureRoot(root);
+    }
+
+    private void go(GeckoHostLifecycle.Visit visit) {
+        if (!free(visit) || backend == null || address == null) return;
+        String input = address.getText().toString();
+        if (WebPolicy.address(input) == null) {
+            address.setError("只接受有效 HTTPS 网址");
+            return;
+        }
+        try {
+            InputMethodManager im = getSystemService(InputMethodManager.class);
+            if (im != null) im.hideSoftInputFromWindow(address.getWindowToken(), 0);
+        } catch (RuntimeException ignored) {}
+        address.clearFocus();
+        if (!backend.loadUserAddress(input) && current(visit)) ui.notice("未提交网址");
+    }
+
+    private boolean runStep(GeckoHostLifecycle.Visit visit, int action) {
+        if (!free(visit) || backend == null) return false;
+        if (action == 0) return backend.back();
+        if (action == 1) return backend.forward();
+        if (action == 2) return backend.reload();
+        backend.stop();
+        return true;
+    }
+
+    @Override public void onState(GeckoBrowserState.Snapshot snapshot) {
+        GeckoHostLifecycle.Visit visit = life == null ? null : life.visit();
+        if (!current(visit) || snapshot == null || snapshot.slot != visit.lease.entry.slot || reported == null) return;
+        if (snapshot.generation != lastGeneration) {
+            if (lastGeneration >= 0) closeModal();
+            lastGeneration = snapshot.generation;
+            permissionNoticeShown = false;
+        }
+        if (snapshot.location != null && !snapshot.location.equals(lastLocation)) {
+            if (!address.hasFocus()) address.setText(snapshot.location);
+            lastLocation = snapshot.location;
+        }
+        String origin = WebPolicy.origin(snapshot.location);
+        reported.setText(origin == null ? "当前：尚无网页" : "当前：" + origin);
+        status.setText(snapshot.loading ? "浏览引擎正在加载或等待导航" :
+                Boolean.FALSE.equals(snapshot.lastPageStopSuccess) ? "浏览引擎报告加载失败" :
+                "等待操作（加载状态不是登录验证）");
+        progress.setVisibility(snapshot.loading ? View.VISIBLE : View.GONE);
+        progress.setProgress(snapshot.progress);
+        back.setEnabled(snapshot.back);
+        forward.setEnabled(snapshot.forward);
+        reload.setEnabled(!snapshot.loading && snapshot.location != null);
+        stop.setEnabled(snapshot.loading);
+    }
+
+    @Override public void confirmNavigation(GeckoBrowserState.Question question, Consumer<Boolean> answer) {
+        GeckoHostLifecycle.Visit visit = life == null ? null : life.visit();
+        if (!free(visit) || question == null || question.slot != visit.lease.entry.slot) {
+            answer.accept(false);
+            return;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("是否离开当前来源？")
+                .setMessage("从 " + question.fromOrigin + "\n前往 " + question.toOrigin +
+                        "\n此确认不代表账号登录或网站身份已验证。")
+                .setPositiveButton("前往", null).setNegativeButton("取消", null).create();
+        navigationAnswer = answer;
+        navigationQuestion = question;
+        showModal(dialog, null);
+        Button yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        yes.setFilterTouchesWhenObscured(true);
+        yes.setOnClickListener(v -> answerNavigation(dialog, visit, true));
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> answerNavigation(dialog, visit, false));
+    }
+
+    @Override public void onNavigationEnded(GeckoBrowserState.Question question) {
+        if (question != null && navigationQuestion == question) closeModal();
+    }
+
+    private void answerNavigation(AlertDialog dialog, GeckoHostLifecycle.Visit visit, boolean allow) {
+        if (modal != dialog || navigationAnswer == null) return;
+        boolean approved = allow && ownsModal(dialog, visit);
+        Consumer<Boolean> answer = navigationAnswer;
+        navigationAnswer = null;
+        navigationQuestion = null;
+        closeModal();
+        answer.accept(approved);
+    }
+
+    @Override public void onPermissionDenied(GeckoBrowserState.PermissionNotice notice) {
+        GeckoHostLifecycle.Visit v = life == null ? null : life.visit();
+        if (!current(v) || backend == null || !backend.currentPermissionNotice(notice) || permissionNoticeShown) return;
+        permissionNoticeShown = true;
+        ui.notice("本阶段未接入网站权限，已拒绝请求");
+    }
+
+    @Override public void onUnsupported(String capability) {
+        if (foreground()) ui.notice("本阶段未接入文件下载，已拒绝");
+    }
+
+    @Override public void onLoadError(String attemptedOrigin) {
+        if (foreground()) ui.notice("浏览引擎报告加载错误；不会改变证书验证");
+    }
+
+    @Override public void onClosed(boolean clean) {
+        if (closing || life == null) return;
+        if (opening) { openingClosed = true; return; }
+        endVisit(true, clean, true);
+    }
+
+    private void clock(GeckoHostLifecycle.Visit visit) {
+        if (!free(visit)) return;
+        AlertDialog dialog = ClockPanel.show(ui, spaces, visit.lease, d ->
+                LocalTools.currentDialog(modal, d, d.isShowing(), life.locallyCurrent(visit) && !closing));
+        trackModal(dialog); // already shown; initial conversion has no preference write
+    }
+
+    private void unsupported(GeckoHostLifecycle.Visit visit) {
+        if (!free(visit)) return;
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("功能与验收边界")
+                .setMessage("仅基础 HTTPS 浏览、本机邮箱备注和本地时区换算。网站权限、文件上传下载、翻译、密码管理、扩展、代理和真实存储隔离尚未完成设备验收或迁移；不提供授权或登录自动化。")
+                .setPositiveButton("关闭", null).create();
+        showModal(dialog, null);
+    }
+
+    private void showNotes(GeckoHostLifecycle.Visit visit) {
+        if (!free(visit)) return;
+        LinearLayout body = ui.box(false, 16);
+        ui.add(body, ui.text("仅手动输入本机备注，不读取网页或填写登录信息。复制会写入系统剪贴板，其他获准应用可能读取。", 14, ui.muted, false), 0);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("账号 " + visit.lease.entry.slot + " · 邮箱备注")
+                .setView(body).setNegativeButton("关闭", null).create();
+        String[] names = {"新增或编辑", "显示 15 秒", "复制备注", "清除备注"};
+        NoteAction[] actions = NoteAction.values();
+        for (int i = 0; i < actions.length; i++) {
+            final NoteAction action = actions[i];
+            ui.add(body, ui.button(names[i], false, v -> {
+                if (!ownsModal(dialog, visit)) return;
+                closeModal();
+                prepareNote(visit, action);
+            }), 6);
+        }
+        showModal(dialog, body);
+    }
+
+    private void prepareNote(GeckoHostLifecycle.Visit visit, NoteAction action) {
+        // Action came from an owned native modal. Focus may return asynchronously.
+        if (!current(visit) || noteLoading || modal != null) return;
+        long epoch = ++toolEpoch;
+        noteLoading = true;
+        new Thread(() -> {
+            try {
+                EmailNote note = new EmailNote(getNoBackupFilesDir(), spaces, visit.lease);
+                if (!spaces.current(visit.lease)) throw new IOException("expired note");
+                SecretKey key = action == NoteAction.CLEAR || (!note.present() && action != NoteAction.EDIT) ?
+                        null : VaultKey.forNote(visit.lease.entry.id, action == NoteAction.EDIT && !note.present());
+                main.post(() -> notePrepared(visit, action, epoch, note, key));
+            } catch (IOException | GeneralSecurityException | RuntimeException unavailable) {
+                main.post(() -> {
+                    if (toolEpoch != epoch || !current(visit)) return;
+                    noteLoading = false;
+                    ui.notice("本机备注不可用");
+                });
+            }
+        }, "gecko-local-note").start();
+    }
+
+    private void notePrepared(GeckoHostLifecycle.Visit visit, NoteAction action, long epoch,
+                              EmailNote note, SecretKey key) {
+        if (toolEpoch != epoch || !noteLoading || !current(visit)) return;
+        noteLoading = false;
+        if (modal != null || !hasWindowFocus()) {
+            ui.notice("请返回当前空间后重试");
+            return;
+        }
+        if (!note.present() && action != NoteAction.EDIT) { ui.notice("尚未添加本机邮箱备注"); return; }
+        try {
+            switch (action) {
+                case EDIT: editNote(visit, note, key); break;
+                case SHOW: revealNote(visit, note, key); break;
+                case COPY:
+                    // EmailNote holds the exact registry lease while delivering; use a local-only check here.
+                    note.deliver(key, value -> {
+                        if (toolEpoch != epoch || modal != null || !life.locallyCurrent(visit) ||
+                                closing || !hasWindowFocus()) throw new IllegalStateException("expired copy");
+                        ClipData clip = ClipData.newPlainText("OmniPaws 本机备注", value);
+                        PersistableBundle sensitive = new PersistableBundle();
+                        sensitive.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                        clip.getDescription().setExtras(sensitive);
+                        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                        if (clipboard == null) throw new IllegalStateException("clipboard unavailable");
+                        clipboard.setPrimaryClip(clip);
+                    });
+                    ui.notice("已复制本机邮箱备注");
+                    break;
+                case CLEAR: clearNote(visit, note); break;
+            }
+        } catch (IOException | GeneralSecurityException | RuntimeException failure) {
+            closeModal();
+            ui.notice("未能完成本机备注操作");
+        }
+    }
+
+    private void editNote(GeckoHostLifecycle.Visit visit, EmailNote note, SecretKey key)
+            throws IOException, GeneralSecurityException {
+        LinearLayout body = ui.box(false, 16);
+        EditText draft = ui.field("仅本机邮箱备注");
+        draft.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS |
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        draft.setSingleLine(true);
+        draft.setFilterTouchesWhenObscured(true);
+        draft.setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP);
+        ui.add(body, draft, 0);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("账号 " + visit.lease.entry.slot + " · 编辑备注")
+                .setView(body).setPositiveButton("保存", null).setNegativeButton("取消", null).create();
+        noteDraft = draft;
+        showModal(dialog, body);
+        if (note.present()) note.deliver(key, value -> {
+            if (!locallyOwnsModal(dialog, visit)) throw new IllegalStateException("expired editor");
+            draft.setText(value); // already visible secure dialog; no registry reentry
+        });
+        Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        save.setFilterTouchesWhenObscured(true);
+        save.setOnClickListener(v -> {
+            if (!ownsModal(dialog, visit)) return;
+            String next = draft.getText().toString().trim();
+            if (!EmailNote.valid(next)) { draft.setError("请输入有效的邮箱备注"); return; }
+            try {
+                note.save(key, next);
+                closeModal();
+                ui.notice("已保存本机备注");
+            } catch (IOException | GeneralSecurityException | RuntimeException failure) {
+                closeModal();
+                ui.notice("未能确认备注保存");
+            }
+        });
+    }
+
+    private void revealNote(GeckoHostLifecycle.Visit visit, EmailNote note, SecretKey key)
+            throws IOException, GeneralSecurityException {
+        LinearLayout body = ui.box(false, 16);
+        TextView text = ui.text("", 16, ui.ink, false);
+        text.setSaveEnabled(false);
+        text.setTextIsSelectable(false);
+        ui.add(body, text, 0);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("账号 " + visit.lease.entry.slot + " · 本机备注")
+                .setView(body).setPositiveButton("遮挡", null).create();
+        revealedNote = text;
+        showModal(dialog, body);
+        note.deliver(key, value -> {
+            if (!locallyOwnsModal(dialog, visit)) throw new IllegalStateException("expired display");
+            text.setText(value);
+        });
+        noteHide = () -> { if (modal == dialog) closeModal(); };
+        main.postDelayed(noteHide, REVEAL_MS);
+    }
+
+    private void clearNote(GeckoHostLifecycle.Visit visit, EmailNote note) {
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("清除本机邮箱备注？")
+                .setMessage("仅移除账号 " + visit.lease.entry.slot + " 这条本机备注，不删除账号、登录或系统剪贴板。")
+                .setPositiveButton("清除", null).setNegativeButton("取消", null).create();
+        showModal(dialog, null);
+        Button clear = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        clear.setFilterTouchesWhenObscured(true);
+        clear.setOnClickListener(v -> {
+            if (!ownsModal(dialog, visit)) return;
+            try {
+                note.remove();
+                closeModal();
+                ui.notice("本机备注已清除");
+            } catch (IOException | RuntimeException unavailable) {
+                closeModal();
+                ui.notice("未能确认清除");
+            }
+        });
+    }
+
+    private boolean locallyOwnsModal(AlertDialog dialog, GeckoHostLifecycle.Visit visit) {
+        return modal == dialog && dialog.isShowing() && !closing && life.locallyCurrent(visit);
+    }
+
+    private boolean ownsModal(AlertDialog dialog, GeckoHostLifecycle.Visit visit) {
+        return locallyOwnsModal(dialog, visit) && life.current(visit);
+    }
+
+    private void trackModal(AlertDialog dialog) {
+        modal = dialog;
+        if (dialog.getWindow() != null) dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(d -> { if (modal == d) closeModal(); });
+    }
+
+    private void showModal(AlertDialog dialog, View protectedBody) {
+        if (protectedBody != null) ui.protect(dialog, protectedBody);
+        trackModal(dialog);
+        dialog.show();
+    }
+
+    private void closeModal() {
+        toolEpoch++;
+        noteLoading = false;
+        if (noteHide != null) main.removeCallbacks(noteHide);
+        noteHide = null;
+        if (noteDraft != null) noteDraft.getText().clear();
+        if (revealedNote != null) revealedNote.setText("");
+        noteDraft = null;
+        revealedNote = null;
+        Consumer<Boolean> pending = navigationAnswer;
+        navigationAnswer = null;
+        navigationQuestion = null;
+        AlertDialog old = modal;
+        modal = null;
+        if (old != null) {
+            old.setOnDismissListener(null);
+            old.dismiss();
+        }
+        if (pending != null) pending.accept(false);
+    }
+
+    private void endVisit(boolean alreadyClosed, boolean clean, boolean redraw) {
+        if (life == null || closing) return;
+        GeckoHostLifecycle.Visit oldVisit = life.beginClose(); // local UI/delegate identity invalidated first
+        closing = true;
+        boolean closed = clean;
+        try {
+            try { closeModal(); } catch (RuntimeException unavailable) { closed = false; }
+            GeckoBrowserBackend old = backend;
+            backend = null;
+            if (old != null && !alreadyClosed) {
+                try { closed = old.close() && closed; }
+                catch (RuntimeException | LinkageError unavailable) { closed = false; }
+            }
+            if (viewport != null) viewport.removeAllViews();
+            if (address != null) address.setText("");
+        } finally {
+            if (oldVisit != null) life.finishClose(oldVisit, closed);
+            viewport = null;
+            address = null;
+            reported = status = null;
+            tools = null;
+            fold = back = forward = reload = stop = null;
+            progress = null;
+            lastGeneration = -1L;
+            lastLocation = null;
+            closing = false;
+        }
+        if (redraw && life.visible() && !isFinishing()) renderHall();
+    }
+}
