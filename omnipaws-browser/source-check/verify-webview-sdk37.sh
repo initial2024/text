@@ -47,6 +47,7 @@ GRADLE
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$tmp/local.properties"
 (cd "$root"; bash tests/run.sh; bash tests/run-privacy.sh; bash tests/run-registry-cost.sh)
 python3 -B "$root/tests/check-ui-privacy.py" "$ANDROID_HOME/platforms/android-37.2/data/api-versions.xml"
+python3 -B "$root/tests/check-platform-entry.py"
 (cd "$tmp"; gradle --offline --no-daemon --console=plain --no-scan --max-workers=1 \
     "-Dorg.gradle.java.home=$JAVA_HOME" "-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/36.0.0/aapt2" \
     -Pandroid.builder.sdkDownload=false :app:verifyBrowserGraph :app:checkReleaseAarMetadata \
@@ -54,7 +55,7 @@ python3 -B "$root/tests/check-ui-privacy.py" "$ANDROID_HOME/platforms/android-37
 python3 "$root/source-check/check-webview-merged.py" "$tmp/app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
 classes="$tmp/app/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes/app/omnipaws/browser"
 count=$(find "$classes" -name '*.class' | wc -l)
-[ "$count" -eq 59 ]
+[ "$count" -eq 62 ]
 if find "$tmp" -type f \( -name '*.apk' -o -name '*.aab' -o -name '*.aar' \) -print -quit | grep -q .; then
  echo 'Unexpected package output' >&2; exit 1
 fi

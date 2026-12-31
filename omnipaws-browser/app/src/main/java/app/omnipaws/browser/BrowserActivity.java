@@ -47,6 +47,7 @@ public abstract class BrowserActivity extends Activity {
 
     private PawsApp app;
     private Spaces.Lease lease;
+    private PlatformGroup platform;
     private PageGate gate;
     private Ui ui;
     private WebView web;
@@ -80,6 +81,8 @@ public abstract class BrowserActivity extends Activity {
         try {
             lease = app.accept(slot(), getIntent().getStringExtra(TICKET));
             if (!owner()) { refuse(); return; }
+            try { platform = PlatformGroup.parse(app.registry().category(lease)); }
+            catch (IOException | RuntimeException unavailable) { platform = null; }
             gate = new PageGate(state == null ? 100 : state.getInt("sequence", 100));
             tools = new ToolGuard(gate);
             vault = new VaultPanel(this, ui, tools, app.registry(), lease);
@@ -218,8 +221,14 @@ public abstract class BrowserActivity extends Activity {
         ImageView paw = new ImageView(this);
         paw.setImageResource(R.drawable.paw);
         intro.addView(paw, ui.dp(64), ui.dp(64));
-        ui.add(intro, centered("开始浏览", 24, true), 18);
-        ui.add(intro, centered("输入网址并手动登录。切换空间会关闭当前页面，保留网站写入的持久数据。", 15, false), 10);
+        ui.add(intro, centered(PlatformGroup.label(platform) + " · 账号 " + slot(), 23, true), 16);
+        ui.add(intro, centered(lease.entry.name, 15, false), 5);
+        ui.add(intro, centered("平台仅为本机分类。手动访问并登录；切换空间关闭网页，保留网站写入的持久数据。", 14, false), 10);
+        if (platform != null && platform.home != null) {
+            ui.add(intro, ui.button("打开 " + platform.label + " 首页", true, v -> openPlatformHome()), 12);
+            ui.add(intro, centered(platform.home, 12, false), 4);
+        }
+        ui.add(intro, centered("工具在底部；邮箱备注在顶部账号旁。", 13, false), 9);
         ui.add(intro, ui.button("输入网址", true, v -> {
             address.requestFocus();
             getSystemService(InputMethodManager.class).showSoftInput(address, InputMethodManager.SHOW_IMPLICIT);
@@ -249,20 +258,20 @@ public abstract class BrowserActivity extends Activity {
         if (!locallyForeground() || !owner()) return;
         notes.close();
         cancelSelection();
-        final java.util.List<Spaces.Entry> all;
-        try { all = app.registry().list(); }
+        final java.util.List<PlatformGroup.Display> all;
+        try { all = PlatformGroup.displays(app.registry()); }
         catch (IOException | RuntimeException unavailable) { ui.notice("暂时无法读取空间"); return; }
         String[] names = new String[all.size()+1];
         for (int i = 0; i < all.size(); i++) {
-            Spaces.Entry e = all.get(i);
-            names[i] = "账号 " + e.slot + " · " + e.name + (e.same(lease.entry) ? "（当前）" : "");
+            PlatformGroup.Display row = all.get(i);
+            names[i] = row.label() + (row.entry.same(lease.entry) ? "（当前）" : "");
         }
         names[all.size()] = "返回主页管理空间";
         menu = new AlertDialog.Builder(this).setTitle("切换会关闭当前页面")
                 .setItems(names, (d, i) -> {
                     if (menu != d || !locallyForeground() || !owner()) return;
                     if (i == all.size()) { leave(); return; }
-                    Spaces.Entry next = all.get(i);
+                    Spaces.Entry next = all.get(i).entry;
                     if (next.same(lease.entry)) return;
                     Spaces.Lease fresh = null;
                     try {
@@ -276,8 +285,10 @@ public abstract class BrowserActivity extends Activity {
                         ui.notice("未能切换，请从主页重新进入");
                     }
                     leave();
-                }).show();
+                }).create();
+        menu.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         menu.setOnDismissListener(d -> { if (menu == d) menu = null; });
+        menu.show();
     }
 
     private void pasteAddress() {
@@ -308,9 +319,12 @@ public abstract class BrowserActivity extends Activity {
         if (!locallyForeground() || !owner()) return;
         notes.close();
         cancelSelection();
-        menu = new AlertDialog.Builder(this).setTitle("账号 " + slot() + " · " + lease.entry.name)
-                .setItems(new String[]{"翻译", "时区换算", "本站密码", "网站权限",
-                        blocked ? "允许新请求" : "暂停新请求", "停止加载"}, (dialog, which) -> {
+        java.util.ArrayList<String> actions = new java.util.ArrayList<>(java.util.Arrays.asList(
+                "翻译", "时区换算", "本站密码", "网站权限",
+                blocked ? "允许新请求" : "暂停新请求", "停止加载"));
+        if (platform != null && platform.home != null) actions.add("打开 " + platform.label + " 首页");
+        menu = new AlertDialog.Builder(this).setTitle(PlatformGroup.label(platform) + " · 账号 " + slot())
+                .setItems(actions.toArray(new String[0]), (dialog, which) -> {
                     if (menu != dialog || !locallyForeground() || !owner() || web == null) return;
                     menu = null;
                     switch (which) {
@@ -330,6 +344,7 @@ public abstract class BrowserActivity extends Activity {
                         case 5:
                             if (progress.getProgress() > 0) { invalidatePage(); web.stopLoading(); progress.setProgress(0); }
                             break;
+                        case 6: openPlatformHome(); break;
                         default: break;
                     }
                 }).show();
@@ -430,7 +445,7 @@ public abstract class BrowserActivity extends Activity {
         web.getSettings().setBlockNetworkLoads(value);
         blocked = value;
         identity.setText("账号 " + slot() + (value ? " · 暂停" : " ▾"));
-        identity.setContentDescription("切换账号，当前为账号 " + slot() + "，" + lease.entry.name +
+        identity.setContentDescription("切换账号，当前为" + PlatformGroup.label(platform) + "，账号 " + slot() + "，" + lease.entry.name +
                 (value ? "，已暂停新请求" : ""));
     }
 
@@ -473,11 +488,29 @@ public abstract class BrowserActivity extends Activity {
         refreshAddress();
     }
 
-    private void go() {
+    // The only shortcut entry points are explicit native button/menu clicks.
+    private void openPlatformHome() {
+        if (!locallyForeground() || !owner() || platform == null || platform.home == null) return;
+        try {
+            // Never replace the displayed choice with another category saved in the meantime.
+            if (!platform.id.equals(app.registry().category(lease))) {
+                ui.notice("分类已改变，请从主页重新进入核对");
+                return;
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            ui.notice("无法确认本机分类，请手动输入网址");
+            return;
+        }
+        goTo(platform.home);
+    }
+
+    private void go() { goTo(address.getText().toString()); }
+
+    private void goTo(String input) {
         if (!owner()) { leave(); return; }
         if (!locallyForeground() || web == null) return;
         if (blocked) { ui.notice("请先允许新请求"); return; }
-        String target = WebPolicy.address(address.getText().toString());
+        String target = WebPolicy.address(input);
         if (target == null) { address.setError("请输入有效的 HTTPS 网址"); return; }
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(address.getWindowToken(), 0);
         addressState.submit(target);

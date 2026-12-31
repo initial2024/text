@@ -2,6 +2,7 @@ package app.omnipaws.browser;
 
 import java.io.*;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.channels.FileLock;
 import java.nio.file.*;
 import java.util.*;
@@ -80,9 +81,28 @@ final class Spaces {
         return locked(s -> Collections.unmodifiableList(s.entries));
     }
 
-    Entry create(String name) throws IOException {
+    Map<Entry, String> categories() throws IOException {
+        return locked(s -> {
+            Map<Entry, String> rows = new LinkedHashMap<>();
+            for (Entry entry : s.entries) {
+                String group;
+                try { group = readCategory(entry); }
+                catch (IOException | RuntimeException unavailable) { group = null; }
+                rows.put(entry, group);
+            }
+            return Collections.unmodifiableMap(rows);
+        });
+    }
+
+    static boolean validCategory(String id) {
+        return id != null && Arrays.asList("deepseek", "glm", "chatgpt", "grok", "claude", "general").contains(id);
+    }
+
+    Entry create(String name) throws IOException { return create(name, "general"); }
+
+    Entry create(String name, String group) throws IOException {
         String value = label(name);
-        if (value == null) throw new IllegalArgumentException("invalid name");
+        if (value == null || !validCategory(group)) throw new IllegalArgumentException("invalid presentation");
         return locked(s -> {
             if (s.entries.size() >= LIMIT) throw new IllegalStateException("full");
             String id = fresh();
@@ -93,8 +113,83 @@ final class Spaces {
             Entry e = new Entry(s.entries.size() + 1, id, value);
             s.entries.add(e);
             commit(s);
+            // Separate presentation data; if writing it fails, the already registered
+            // space remains usable as general. Never recycle or reset that entry.
+            if (!"general".equals(group)) writeCategory(e, group);
             return e;
         });
+    }
+
+    Entry rename(Entry entry, String name) throws IOException {
+        String value = label(name);
+        if (value == null) throw new IllegalArgumentException("invalid name");
+        return locked(s -> {
+            Entry current = requireEntry(s, entry);
+            if (!entry.name.equals(current.name)) throw new IOException("name changed");
+            if (value.equals(current.name)) return current;
+            for (Entry e : s.entries)
+                if (!e.same(current) && e.name.equalsIgnoreCase(value))
+                    throw new IllegalArgumentException("duplicate");
+            Entry updated = new Entry(current.slot, current.id, value);
+            s.entries.set(current.slot - 1, updated);
+            if (s.active != null && s.active.entry.same(current))
+                s.active = new Lease(updated, s.active.ticket);
+            commit(s);
+            return updated;
+        });
+    }
+
+    void categorize(Entry requested, String expected, String group) throws IOException {
+        if (!validCategory(group)) throw new IllegalArgumentException("invalid category");
+        locked(s -> {
+            Entry entry = requireEntry(s, requested);
+            String current;
+            try { current = readCategory(entry); }
+            catch (IOException | RuntimeException damaged) { current = null; }
+            if (!Objects.equals(expected, current)) throw new IOException("category changed");
+            if (!group.equals(current)) writeCategory(entry, group);
+            return null;
+        });
+    }
+
+    String category(Lease lease) throws IOException {
+        return locked(s -> {
+            if (lease == null || s.active == null || !s.active.ticket.equals(lease.ticket) ||
+                    !s.active.entry.same(lease.entry)) throw new IOException("expired lease");
+            return readCategory(s.active.entry);
+        });
+    }
+
+    private Entry requireEntry(State s, Entry entry) throws IOException {
+        if (entry == null || !entry.same(s.at(entry.slot))) throw new IOException("registration changed");
+        return s.at(entry.slot);
+    }
+
+    // Category never becomes part of the persisted browser identity or storage suffix.
+    private Path categoryPath(Entry entry) { return root.resolve("space-category-" + entry.id); }
+
+    private String readCategory(Entry entry) throws IOException {
+        Path path = categoryPath(entry);
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return "general";
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 32)
+            throw new IOException("category unavailable");
+        String group = new String(Files.readAllBytes(path), StandardCharsets.US_ASCII);
+        if (!validCategory(group)) throw new IOException("invalid category");
+        return group;
+    }
+
+    private void writeCategory(Entry entry, String group) throws IOException {
+        Path path = categoryPath(entry);
+        if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw new IOException("category unavailable");
+        Path tmp = Files.createTempFile(root, "category-", ".new");
+        try {
+            try (FileOutputStream stream = new FileOutputStream(tmp.toFile())) {
+                stream.write(group.getBytes(StandardCharsets.US_ASCII));
+                stream.getFD().sync();
+            }
+            replace.move(tmp, path);
+        } finally { Files.deleteIfExists(tmp); }
     }
 
     Lease activate(Entry entry) throws IOException { return activate(entry, null); }
