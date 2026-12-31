@@ -1,0 +1,29 @@
+plugins { id 'com.android.application' version '9.5.3' }
+android {
+  namespace='app.omnipaws.compileprobe'
+  compileSdk { version=release(37) { minorApiLevel=2 } }
+  defaultConfig { applicationId='app.omnipaws.compileprobe'; minSdk=28; targetSdk=35; versionCode=1; versionName='0-source-only' }
+  compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
+}
+dependencies { implementation 'org.mozilla.geckoview:geckoview-arm64-v8a:162.0.20261218144139' }
+dependencyLocking { lockAllConfigurations() }
+tasks.register('auditRuntime') {
+  doLast {
+    for (name in ['releaseCompileClasspath','releaseRuntimeClasspath']) {
+      def cfg=configurations.getByName(name)
+      def components=cfg.incoming.resolutionResult.allComponents.collect{it.id.displayName}.sort()
+      if(components.any{it.contains('androidx.webkit')}) throw new GradleException('previously unapproved WebKit dependency')
+      println('GRAPH\t'+name+'\t'+components.size())
+      components.each{ println('COMPONENT\t'+name+'\t'+it) }
+      def artifacts=cfg.incoming.artifacts.artifacts.toList().sort{it.id.componentIdentifier.displayName+' '+it.file.name}
+      artifacts.each{ art ->
+        def file=art.file; def digest=java.security.MessageDigest.getInstance('SHA-256')
+        file.withInputStream { input -> byte[] buf=new byte[65536]; int n; while((n=input.read(buf))!=-1) digest.update(buf,0,n) }
+        if(file.name.endsWith('.jar') || file.name.endsWith('.aar')) { new java.util.zip.ZipFile(file).withCloseable{ z -> z.entries().each{ e -> if(!e.directory) z.getInputStream(e).withCloseable{ it.transferTo(java.io.OutputStream.nullOutputStream()) } } } }
+        else throw new GradleException('Unexpected artifact type: '+file.name)
+        println('ARTIFACT\t'+name+'\t'+art.id.componentIdentifier.displayName+'\t'+file.name+'\t'+file.length()+'\t'+digest.digest().encodeHex().toString())
+      }
+      println('ARTIFACT_COUNT\t'+name+'\t'+artifacts.size())
+    }
+  }
+}
