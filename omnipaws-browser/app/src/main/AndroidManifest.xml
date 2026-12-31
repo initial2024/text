@@ -1,0 +1,34 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <application
+        android:name=".PawsApp"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/no_transfer"
+        android:usesCleartextTraffic="false"
+        android:icon="@drawable/paw"
+        android:label="OmniPaws"
+        android:theme="@style/PawsTheme">
+        <activity android:name=".HomeActivity" android:exported="true" android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".BrowserActivity$Space1" android:process=":space1" android:exported="false" />
+        <activity android:name=".BrowserActivity$Space2" android:process=":space2" android:exported="false" />
+        <activity android:name=".BrowserActivity$Space3" android:process=":space3" android:exported="false" />
+        <activity android:name=".BrowserActivity$Space4" android:process=":space4" android:exported="false" />
+        <activity android:name=".BrowserActivity$Space5" android:process=":space5" android:exported="false" />
+        <activity android:name=".BrowserActivity$Space6" android:process=":space6" android:exported="false" />
+        <activity android:name=".BrowserActivity$Space7" android:process=":space7" android:exported="false" />
+        <activity android:name=".BrowserActivity$Space8" android:process=":space8" android:exported="false" />
+    </application>
+</manifest>

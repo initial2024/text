@@ -1,0 +1,49 @@
+# OmniPaws 独立浏览器
+
+新应用的包名为 `app.omnipaws.browser`，开发版本为 `1.0.0-dev`，versionCode 为 1。目标平台 Android 15 (API 35)，最低 Android 9 (API 28)。应用使用设备维护的 Android System WebView。应使用已更新的系统和 WebView 提供程序。
+
+它与旧 `com.omnigate.core` 使用不同的应用身份。保留旧应用和登录，在新应用逐个手动登录。不要通过复制目录或 Cookie 导入旧账号。此工程没有旧宿主、API 网关、Relay、兼容 DEX、设备管理或 VPN 服务，不依赖旧工程构建。旧宿主缺失的构建输入仍未解决。
+
+## 操作入口
+
+1. 在「浏览空间」选择「新建空间」，使用无敏感信息的别名。最多 8 个。点击「进入」，输入 HTTPS 网址。地址栏不会把输入自动交给搜索服务。
+2. 使用「后退」「刷新」或「切换」。切换会关闭当前网页。重新打开时手动输入网址。网站设置的持久 Cookie 和存储由对应 WebView 目录管理。网站仍可主动使登录过期。内存页面、会话 Cookie、未提交表单和历史导航无法保证保留。
+3. 「权限」按当前空间列出网站记录。点按记录后确认撤销。相机、麦克风和大致位置可仅允许本次、允许并记住、仅拒绝本次或记住拒绝。敏感许可每次仍要求确认。若缺少 Android 权限，原网页申请会被拒绝，系统授权后需重新在网页发起。切到后台、导航或撤销使用中的权限会关闭敏感授权页。拒绝未知资源和不同来源的框架请求。
+4. 「时区」使用 IANA 时区库。选择原时区和目标时区，输入年月日和时间，点「换算」。遇夏令时回拨显示两个结果，跳过的时间会提示修正。每个空间保存自己的目标时区。此工具只显示本地换算，不改设备或网页看到的时间。
+5. 「翻译」只处理主动输入的文字。30 组本地中英词条可直接使用。其他中英文文本需要 Android 12 以上的系统端侧翻译服务及已安装语言模型。缺少模型会提示，不会自动改用云端翻译。尚无整页翻译、模型安装或其他语言包管理。
+6. 「暂停新请求」是当前空间的隐私开关。它设置该进程的 WebView 与 Service Worker 网络加载策略，并让本应用待处理的文件操作失效。恢复后手动刷新。已有连接、已发出的字节和系统服务流量不保证立即停止。它不提供流量统计、代理路由或系统级断网。
+
+## 设计边界
+
+- 一个空间一个固定私有 Activity 进程和不可变随机空间 ID。PawsApp 在创建 WebView 前调用 [WebView.setDataDirectorySuffix](https://developer.android.com/reference/android/webkit/WebView#setDataDirectorySuffix(java.lang.String))。启动进程禁用 WebView。注册缺失、损坏、进程或票据不匹配时拒绝进入，禁止回落到默认目录。私有登记在 noBackupFilesDir，文件锁序列化多进程写入，临时文件同步后同目录原子替换。CRC 仅用于意外损坏检测。
+- 进程仍共享应用 UID、Android 系统授权和部分系统服务。文件目录分开不能证明操作系统级安全隔离。系统键盘、WebView 保存行为、剪贴板、密码管理器、文件提供器与网站自身的会话策略需要独立设备验收。应用不主动读取剪贴板，禁用视图自动填充及页面状态保存，向输入法请求不学习。未实现新的加密密码库、扩展管理、会话导入或账号删除。
+- 网站权限按不可变空间 ID、HTTPS 主机和有效端口、资源类别绑定。默认端口是 443。授权需当前页已提交、会话仍有效、前台、同来源及仍持有系统权限。持久记录保存在对应空间的应用私有文件。系统权限属于整个应用，网站记录需要在本应用内单独管理。WebView 提供请求来源，不提供可认证的框架 ID，同源子框架与主页面无法再细分。媒体授权最短可控期限取决于引擎页面生命周期，不能承诺每帧或每次采样都能重新询问。
+- 文件上传仅支持一次明确选择的单个系统文档，不授予长期文件权限。WebView 的文件回调不提供子框架来源。对不信任的网页或嵌入内容应取消。下载仅支持用户确认的同源 HTTPS 公开 GET 文件，最大 32 MiB，禁用重定向，不复制网页 Cookie，不重试。用 32 KiB 缓冲写入用户选择的文档，提供器失败时可能留下部分文件。暂不支持需要登录的下载、跨站文件、blob 或拍摄上传。
+- 每次仅为进入的空间构造浏览视图，不预热其余空间，不保存页面副本。关闭时释放视图、取消翻译与文件回调并刷新 Cookie。进程缓存和 WebView 站点数据仍由系统管理。不通过清理用户数据减小占用。低内存参数仅作用于构建工具。
+- 旧版记录中的 Timezone Guard、FoxyProxy 属于 Gecko 扩展路径，未复制或运行。Android WebView 无相同的 Firefox 扩展安装接口。应用没有注册代理、修改系统设置、改 TLS 或请求身份。Google AndroidX WebKit 的 [ProxyController](https://developer.android.com/reference/androidx/webkit/ProxyController) 只作用于进程内 WebView，无法覆盖独立下载连接。本轮未引入该库。须先完成授权依赖、引擎支持、断网行为及独立设备双应用对照验证，才能考虑启用。
+
+## 构建输入和离线验证
+
+使用 Linux、完整 JDK 17 或 21、Gradle 8.10.2、Android SDK Platform 35、Build Tools 35.0.0、Python 3 和 Bash。仓库不附带工具二进制、签名材料或 SDK。将预先核准的 Gradle 发行版加入 PATH，设置 JAVA_HOME、ANDROID_HOME，准备已校验的 Google Maven / Maven Central 离线构建缓存。验证命令不会联网补齐缺失依赖。
+
+```bash
+cd omnipaws-browser
+bash tests/run.sh
+bash verify.sh
+```
+
+第一条脚本仅需完整 JDK 和 Bash。第二条脚本包含第一条，另运行 Gradle 依赖检查、清单合并、资源处理和 Java 编译，检查合并清单、组件类文件、工具依赖校验值以及禁止出现的打包输出。脚本不运行 assemble、bundle、签名、设备或发布任务。工具未就绪、锁定依赖缺失、校验失败时应停止。不要在验收中重新生成锁和校验值。
+
+本次使用的构建输入如下。验证元数据记录已使用的制品内容，不能单独证明上游发布者身份。
+
+| 工具或接口 | 版本与来源 | 许可或条款 |
+| --- | --- | --- |
+| [Gradle](https://gradle.org/releases/) | 8.10.2 | Apache-2.0 |
+| [Android Gradle Plugin](https://developer.android.com/build/releases/past-releases/agp-8-7-0-release-notes) | 8.7.3，Google Maven | AOSP 构建工具 Apache-2.0，构建依赖各依其原许可 |
+| [OpenJDK](https://jdk.java.net/archive/) | 本次隔离编译使用 21.0.2 | GPLv2 with Classpath Exception |
+| [Android SDK](https://developer.android.com/studio/terms) | Platform 35，Build Tools 35.0.0 | Android SDK 条款，不随仓库分发 |
+| [WebView](https://developer.android.com/reference/android/webkit/WebView) 与 [TranslationManager](https://developer.android.com/reference/android/view/translation/TranslationManager) | Android 系统 API，实际引擎及模型以设备为准 | 随系统提供，未打包第三方引擎或模型 |
+
+应用 compile/runtime 的外部制品清单均为空。构建工具的传递依赖版本见 buildscript-gradle.lockfile，SHA-256 见 gradle/verification-metadata.xml。工具链参考值见 TOOLCHAIN.sha256。
+
+请另阅 [独立设备验收](DEVICE.md)。源码测试不会启动 Android 或证明真实引擎隔离。

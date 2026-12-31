@@ -1,0 +1,30 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'app.omnipaws.browser'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'app.omnipaws.browser'
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0-dev'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+// Only platform APIs. Reject accidental runtime libraries, including transitive ones.
+tasks.register('verifyBrowserGraph') {
+    doLast {
+        ['releaseCompileClasspath', 'releaseRuntimeClasspath'].each { name ->
+            def graph = configurations.getByName(name)
+            def files = graph.resolvedConfiguration.resolvedArtifacts
+            if (!files.empty) throw new GradleException("Unexpected browser dependencies: $files")
+            println "PLATFORM_ONLY $name artifacts=0"
+        }
+    }
+}

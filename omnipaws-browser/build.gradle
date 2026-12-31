@@ -1,0 +1,8 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    configurations.classpath.resolutionStrategy.activateDependencyLocking()
+    dependencies { classpath 'com.android.tools.build:gradle:8.7.3' }
+}
+if (gradle.gradleVersion != '8.10.2') {
+    throw new GradleException('Use the verified Gradle 8.10.2 distribution')
+}
