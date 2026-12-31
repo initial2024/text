@@ -14,7 +14,8 @@
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_transfer"
         android:usesCleartextTraffic="false"
-        android:icon="@drawable/paw"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="OmniPaws"
         android:theme="@style/PawsTheme">
         <activity android:name=".HomeActivity" android:exported="true" android:launchMode="singleTask">
