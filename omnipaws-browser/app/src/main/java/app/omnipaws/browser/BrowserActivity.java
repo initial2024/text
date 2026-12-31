@@ -80,7 +80,7 @@ public abstract class BrowserActivity extends Activity {
             tools = new ToolGuard(gate);
             vault = new VaultPanel(this, ui, tools, app.registry(), lease);
             documents = new DocumentFlow(this, ui, gate);
-            sites = new SitePanel(this, ui, gate, lease.entry.id);
+            sites = new SitePanel(this, ui, gate, app.registry(), lease);
             prefs = getSharedPreferences("network_" + lease.entry.id, MODE_PRIVATE);
             blocked = prefs.getBoolean("pause", false);
             createView();
@@ -99,7 +99,10 @@ public abstract class BrowserActivity extends Activity {
     String page() { return web == null ? null : web.getUrl(); }
     boolean canTransfer() { return !blocked && !isFinishing() && owner(); }
 
-    boolean interactive() { return foreground && top && canTransfer(); }
+    // Local-only predicates may be called while the cross-process lease is locked.
+    boolean locallyForeground() { return foreground && top && !isFinishing() && !ended; }
+    boolean locallyInteractive() { return locallyForeground() && !blocked; }
+    boolean interactive() { return locallyInteractive() && owner(); }
     boolean noteAllowed() {
         return foreground && top && !isFinishing() && owner() && !tools.busy() && !translation.busy() &&
                 !sites.busy() && !documents.busy() && !sites.sensitive();
@@ -280,14 +283,19 @@ public abstract class BrowserActivity extends Activity {
         menu = new AlertDialog.Builder(this).setTitle("账号 " + slot() + " · " + lease.entry.name)
                 .setItems(new String[]{"离线翻译", "时区换算", "本站密码", "网站权限",
                         blocked ? "允许新请求" : "暂停新请求", "停止加载"}, (dialog, which) -> {
-                    if (menu != dialog || !foreground || !owner() || web == null) return;
+                    if (menu != dialog || !locallyForeground() || !owner() || web == null) return;
                     menu = null;
                     switch (which) {
                         case 0:
                             if (!tools.busy() && !documents.busy() && !sites.busy())
                                 translation.show(ui, () -> foreground && owner(), "", "");
                             break;
-                        case 1: ClockPanel.show(ui, lease.entry.id); break;
+                        case 1:
+                            AlertDialog clock = ClockPanel.show(ui, app.registry(), lease,
+                                    d -> LocalTools.currentDialog(menu, d, d.isShowing(), locallyForeground()));
+                            menu = clock;
+                            clock.setOnDismissListener(d -> { if (menu == d) menu = null; });
+                            break;
                         case 2: vault.open(); break;
                         case 3: sites.manage(); break;
                         case 4: confirmPause(); break;

@@ -12,6 +12,10 @@ final class LocalTools {
             DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm  XXX", Locale.ROOT);
     private LocalTools() {}
 
+    static boolean currentDialog(Object active, Object candidate, boolean showing, boolean foreground) {
+        return active != null && active == candidate && showing && foreground;
+    }
+
     static String convert(String input, ZoneId source, ZoneId target) {
         LocalDateTime local = LocalDateTime.parse(input.trim(), INPUT);
         List<ZoneOffset> offsets = source.getRules().getValidOffsets(local);

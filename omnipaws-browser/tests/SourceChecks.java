@@ -108,15 +108,15 @@ public final class SourceChecks {
             check(rules.ask(PAGE, bad, CAMERA_ONLY, epoch) == null, "foreign or malformed frame");
         SiteRules.Prompt first = rules.ask(PAGE, "HTTPS://SITE.INVALID:443/", CAMERA_ONLY, epoch);
         check(first != null && !first.remembered && ORIGIN.equals(first.origin), "canonical origin");
-        check(!rules.decide(first, DENY, () -> true, () -> true), "deny once");
-        check(!rules.decide(first, ONCE, () -> true, () -> true), "denial consumes callback");
+        check(!rules.decide(first, DENY, registry, lease, () -> true, () -> true), "deny once");
+        check(!rules.decide(first, ONCE, registry, lease, () -> true, () -> true), "denial consumes callback");
         check(rules.list().isEmpty(), "no persistence on deny once");
         SiteRules.Prompt once = rules.ask(PAGE, ORIGIN, CAMERA_ONLY, epoch);
-        check(rules.decide(once, ONCE, () -> true, () -> true) && rules.list().isEmpty(), "allow once");
-        check(!rules.decide(once, ONCE, () -> true, () -> true), "no callback replay");
+        check(rules.decide(once, ONCE, registry, lease, () -> true, () -> true) && rules.list().isEmpty(), "allow once");
+        check(!rules.decide(once, ONCE, registry, lease, () -> true, () -> true), "no callback replay");
         SiteRules.Prompt saved = rules.ask(PAGE, ORIGIN, CAMERA_ONLY, epoch);
-        check(!neighbor.decide(saved, REMEMBER, () -> true, () -> true), "wrong space");
-        check(rules.decide(saved, REMEMBER, () -> true, () -> true), "explicit grant");
+        check(!neighbor.decide(saved, REMEMBER, registry, lease, () -> true, () -> true), "wrong space");
+        check(rules.decide(saved, REMEMBER, registry, lease, () -> true, () -> true), "explicit grant");
         check(!neighbor.ask(PAGE, ORIGIN, CAMERA_ONLY, epoch).remembered, "same origin other space");
         check(!rules.ask(PAGE, ORIGIN, EnumSet.of(LOCATION), epoch).remembered, "different category");
         check(!rules.ask(PAGE, ORIGIN, EnumSet.of(CAMERA, MICROPHONE), epoch).remembered, "partial coverage");
@@ -127,18 +127,20 @@ public final class SourceChecks {
         Process restart = peer(dir, "restart");
         check(restart.waitFor(20, TimeUnit.SECONDS) && restart.exitValue() == 0, "restart reopens exact record");
         SiteRules.Prompt again = rules.ask(PAGE, ORIGIN, CAMERA_ONLY, epoch);
-        check(again.remembered && !rules.decide(again, ONCE, () -> true, () -> false), "OS permission withdrawn");
+        check(again.remembered && !rules.decide(again, ONCE, registry, lease, () -> true, () -> false), "OS permission withdrawn");
         SiteRules.Prompt background = rules.ask(PAGE, ORIGIN, CAMERA_ONLY, epoch);
-        check(!rules.decide(background, ONCE, () -> false, () -> true), "background");
+        check(!rules.decide(background, ONCE, registry, lease, () -> false, () -> true), "background");
         SiteRules.Prompt stale = rules.ask(PAGE, ORIGIN, CAMERA_ONLY, epoch);
         page.invalidate();
         page.visible(PAGE);
-        check(!rules.decide(stale, ONCE, () -> page.owns(stale.generation, PAGE), () -> true), "same URL reload");
+        check(!rules.decide(stale, ONCE, registry, lease, () -> page.owns(stale.generation, PAGE), () -> true), "same URL reload");
         SiteRules.Prompt switched = rules.ask(PAGE, ORIGIN, CAMERA_ONLY, page.stamp());
-        registry.activate(b);
-        check(!rules.decide(switched, REMEMBER, () -> registry.current(lease), () -> true), "switched session");
+        Spaces.Lease other = registry.activate(b);
+        rejects(() -> rules.decide(switched, REMEMBER, registry, lease, () -> true, () -> true),
+                IOException.class, "switched session");
+        Spaces.Lease resumed = registry.activate(a, other);
         SiteRules.Prompt block = rules.ask(PAGE, ORIGIN, EnumSet.of(MICROPHONE), page.stamp());
-        check(!rules.decide(block, BLOCK, () -> true, () -> false), "persistent refusal");
+        check(!rules.decide(block, BLOCK, registry, resumed, () -> true, () -> false), "persistent refusal");
         check(new SiteRules(dir.toFile(), a.id).ask(PAGE, ORIGIN, EnumSet.of(MICROPHONE), page.stamp()) == null,
                 "blocked after reopen");
         check(rules.list().size() == 2 && neighbor.list().isEmpty(), "scoped management");
@@ -150,23 +152,147 @@ public final class SourceChecks {
                 CountDownLatch pending = new CountDownLatch(1);
                 Future<Boolean> decision = worker.submit(() -> {
                     if (!pending.await(5, TimeUnit.SECONDS)) throw new AssertionError("timeout");
-                    return rules.decide(late, REMEMBER, () -> true, () -> true);
+                    return rules.decide(late, REMEMBER, registry, resumed, () -> true, () -> true);
                 });
-                new SiteRules(dir.toFile(), a.id).revoke(camera);
+                new SiteRules(dir.toFile(), a.id).revoke(camera, registry, resumed, () -> true);
                 pending.countDown();
                 check(!decision.get(5, TimeUnit.SECONDS) && !rules.list().containsKey(camera), "revoke wins");
             }
             SiteRules.Prompt shared = rules.ask(PAGE, ORIGIN, CAMERA_ONLY, page.stamp());
-            Callable<Boolean> duplicate = () -> rules.decide(shared, ONCE, () -> true, () -> true);
+            Callable<Boolean> duplicate = () -> rules.decide(shared, ONCE, registry, resumed, () -> true, () -> true);
             Future<Boolean> f = worker.submit(duplicate), g = worker.submit(duplicate);
             check(f.get() ^ g.get(), "exactly one callback");
         } finally { worker.shutdownNow(); }
         check(rules.list().size() == 1 && neighbor.list().isEmpty(), "unrelated record retained");
-        rules.revoke(SiteRules.key(MICROPHONE, ORIGIN));
+        rules.revoke(SiteRules.key(MICROPHONE, ORIGIN), registry, resumed, () -> true);
         check(rules.ask(PAGE, ORIGIN, EnumSet.of(MICROPHONE), page.stamp()) != null, "revocation restores ask");
         Files.write(dir.resolve("permissions-" + a.id), new byte[]{1});
         rejects(rules::list, IOException.class, "corrupt permission storage");
         System.out.println("SITE_PERMISSIONS checks=" + (checks - start) + " revocation_rounds=32 restart_process=1");
+    }
+
+    private static void await(CountDownLatch latch) throws IOException {
+        try {
+            if (!latch.await(20, TimeUnit.SECONDS)) throw new IOException("fixture latch timeout");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException(interrupted);
+        }
+    }
+
+    private static void peerOk(Path root, String action) throws Exception {
+        Process process = peer(root, action);
+        if (!process.waitFor(20, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new AssertionError("peer timed out: " + action);
+        }
+        check(process.exitValue() == 0, "peer completed: " + action);
+    }
+
+    // A real child process switches the durable lease while A has a fully written
+    // temporary permissions file. The test seam never runs with the lease held.
+    private static void stalePublication(Path dir, Spaces registry, Spaces.Entry a,
+                                         SiteRules.Choice choice, ExecutorService worker) throws Exception {
+        Spaces.Lease first = registry.active(a.slot);
+        Path file = dir.resolve("permissions-" + a.id);
+        byte[] before = Files.readAllBytes(file);
+        CountDownLatch staged = new CountDownLatch(1), release = new CountDownLatch(1);
+        SiteRules delayed = new SiteRules(dir.toFile(), a.id, () -> {
+            staged.countDown();
+            await(release);
+        });
+        SiteRules.Prompt request = choice == null ? null : delayed.ask(PAGE, ORIGIN, CAMERA_ONLY, 1);
+        if (choice != null) check(request != null, "fixture has valid prompt");
+        Future<Boolean> rejected = worker.submit(() -> {
+            try {
+                if (choice == null)
+                    delayed.revoke(SiteRules.key(CAMERA, ORIGIN), registry, first, () -> true);
+                else delayed.decide(request, choice, registry, first, () -> true, () -> true);
+                return false; // The expired lease must fail at the publish guard.
+            } catch (IOException expired) {
+                if (!"expired lease".equals(expired.getMessage())) throw expired;
+                return true;
+            }
+        });
+        try {
+            await(staged);
+            peerOk(dir, "switch-second");
+            check(!registry.current(first) && registry.active(2) != null, "switch precedes publication");
+        } finally { release.countDown(); }
+        check(rejected.get(20, TimeUnit.SECONDS), "expired lease rejected at publication");
+        check(Arrays.equals(before, Files.readAllBytes(file)), "old record unchanged after stale staged write");
+        registry.activate(a, registry.active(2));
+    }
+
+    private static void siteTransactions(Path root) throws Exception {
+        int start = checks;
+        Path dir = Files.createDirectory(root.resolve("site-transactions"));
+        Spaces registry = new Spaces(dir.toFile());
+        Spaces.Entry a = registry.create("one"), b = registry.create("two");
+        Spaces.Lease initial = registry.activate(a);
+        SiteRules rules = new SiteRules(dir.toFile(), a.id);
+        check(rules.decide(rules.ask(PAGE, ORIGIN, EnumSet.of(MICROPHONE), 1),
+                REMEMBER, registry, initial, () -> true, () -> true), "seed unrelated permission");
+        Path file = dir.resolve("permissions-" + a.id);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            stalePublication(dir, registry, a, REMEMBER, worker);
+            stalePublication(dir, registry, a, BLOCK, worker);
+            check(!rules.list().containsKey(SiteRules.key(CAMERA, ORIGIN)), "no stale grant or block");
+
+            Spaces.Lease active = registry.active(a.slot);
+            check(rules.decide(rules.ask(PAGE, ORIGIN, CAMERA_ONLY, 1), REMEMBER,
+                    registry, active, () -> true, () -> true), "commit while A owns lease");
+            byte[] committed = Files.readAllBytes(file);
+            peerOk(dir, "switch-second");
+            check(Arrays.equals(committed, Files.readAllBytes(file)), "earlier valid commit survives switch");
+            registry.activate(a, registry.active(2));
+            stalePublication(dir, registry, a, null, worker);
+            check(rules.list().containsKey(SiteRules.key(CAMERA, ORIGIN)), "stale revoke preserves record");
+
+            Spaces.Lease now = registry.active(a.slot);
+            CountDownLatch staged = new CountDownLatch(1), release = new CountDownLatch(1);
+            SiteRules pending = new SiteRules(dir.toFile(), a.id, () -> {
+                staged.countDown();
+                await(release);
+            });
+            SiteRules.Prompt prompt = pending.ask(PAGE, ORIGIN, CAMERA_ONLY, 1);
+            Future<Boolean> decision = worker.submit(() -> pending.decide(prompt, REMEMBER,
+                    registry, now, () -> true, () -> true));
+            byte[] revoked;
+            try {
+                await(staged);
+                // Separate JVM: a same-space revocation wins before A publishes
+                // even though its original SiteRules monitor is process-local.
+                peerOk(dir, "revoke-camera");
+                revoked = Files.readAllBytes(file);
+            } finally { release.countDown(); }
+            check(!decision.get(20, TimeUnit.SECONDS), "new revision rejects staged grant");
+            check(Arrays.equals(revoked, Files.readAllBytes(file)) &&
+                    !rules.list().containsKey(SiteRules.key(CAMERA, ORIGIN)), "revocation not overwritten");
+
+            AtomicBoolean visible = new AtomicBoolean(true);
+            SiteRules hidden = new SiteRules(dir.toFile(), a.id, () -> visible.set(false));
+            check(!hidden.decide(hidden.ask(PAGE, ORIGIN, CAMERA_ONLY, 1),
+                    REMEMBER, registry, now, visible::get, () -> true), "navigation during staging");
+            check(Arrays.equals(revoked, Files.readAllBytes(file)), "navigation keeps prior bytes");
+
+            AtomicBoolean granted = new AtomicBoolean(true);
+            SiteRules withdrawn = new SiteRules(dir.toFile(), a.id, () -> granted.set(false));
+            check(!withdrawn.decide(withdrawn.ask(PAGE, ORIGIN, CAMERA_ONLY, 1),
+                    REMEMBER, registry, now, () -> true, granted::get), "OS permission withdrawn during staging");
+            check(Arrays.equals(revoked, Files.readAllBytes(file)), "OS withdrawal keeps prior bytes");
+
+            SiteRules failing = new SiteRules(dir.toFile(), a.id, () -> { throw new IOException("injected"); });
+            rejects(() -> failing.decide(failing.ask(PAGE, ORIGIN, CAMERA_ONLY, 1),
+                    REMEMBER, registry, now, () -> true, () -> true), IOException.class, "failure after staging");
+            check(Arrays.equals(revoked, Files.readAllBytes(file)), "failure keeps prior bytes");
+            check(!Files.exists(dir.resolve("permissions-" + b.id)), "neighbor has no permission record");
+            try (java.util.stream.Stream<Path> paths = Files.list(dir)) {
+                check(paths.noneMatch(p -> p.getFileName().toString().endsWith(".new")), "staged files removed");
+            }
+        } finally { worker.shutdownNow(); }
+        System.out.println("SITE_LEASE_TRANSACTIONS checks=" + (checks - start) + " peers=REAL_JVM");
     }
 
     private static void documents() throws Exception {
@@ -258,6 +384,13 @@ public final class SourceChecks {
         check(LocalTools.convert("2026-12-31 20:00", utc, ZoneId.of("Asia/Shanghai")).contains("2027-01-01 04:00"),
                 "cross year");
         check(original.equals(ZoneId.systemDefault()), "system clock unchanged");
+        Object priorDialog = new Object(), nextDialog = new Object();
+        check(LocalTools.currentDialog(priorDialog, priorDialog, true, true), "owned clock dialog");
+        check(!LocalTools.currentDialog(nextDialog, priorDialog, true, true), "obsolete dialog identity");
+        check(!LocalTools.currentDialog(priorDialog, priorDialog, false, true), "dismissed clock dialog");
+        check(!LocalTools.currentDialog(priorDialog, priorDialog, true, false), "background clock dialog");
+        check(!LocalTools.currentDialog(null, priorDialog, true, true), "closed clock slot");
+        check(!LocalTools.currentDialog(null, null, true, true), "no dialog");
         check("登录".equals(LocalTools.lookup("Sign in", true)), "English");
         check("Download".equals(LocalTools.lookup("下载", false)), "Chinese");
         check(LocalTools.lookup("unknown synthetic phrase", true) == null, "no invented translation");
@@ -271,12 +404,23 @@ public final class SourceChecks {
             if ("restart".equals(args[1])) {
                 SiteRules r = new SiteRules(root.toFile(), s.list().get(0).id);
                 SiteRules.Prompt p = r.ask(PAGE, ORIGIN, CAMERA_ONLY, 1);
-                if (!p.remembered || r.decide(p, DENY, () -> true, () -> true)) throw new AssertionError();
+                if (!p.remembered || r.decide(p, DENY, s, s.active(1), () -> true, () -> true))
+                    throw new AssertionError();
+            } else if ("switch-second".equals(args[1])) {
+                Spaces.Lease first = s.active(1);
+                if (first == null || s.list().size() != 2) throw new AssertionError("bad switch fixture");
+                s.activate(s.list().get(1), first);
+            } else if ("revoke-camera".equals(args[1])) {
+                Spaces.Lease first = s.active(1);
+                if (first == null) throw new AssertionError("bad revoke fixture");
+                SiteRules r = new SiteRules(root.toFile(), first.entry.id);
+                r.revoke(SiteRules.key(CAMERA, ORIGIN), s, first, () -> true);
             } else s.create(args[1]);
             return;
         }
         spaces(root);
         sites(root);
+        siteTransactions(root);
         documents();
         tools();
         System.out.println("SOURCE_JVM_PASS checks=" + checks + " network=NONE android=NOT_TESTED");

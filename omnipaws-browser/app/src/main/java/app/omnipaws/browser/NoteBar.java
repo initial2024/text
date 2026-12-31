@@ -12,7 +12,7 @@ import javax.crypto.SecretKey;
 
 /** No page or JavaScript inputs. Lookup is requested by a native user action only. */
 final class NoteBar {
-    private enum Action { SHOW, EDIT, COPY }
+    private enum Action { SHOW, EDIT, COPY, CLEAR }
     private final BrowserActivity host;
     private final Ui ui;
     private final Spaces registry;
@@ -30,7 +30,7 @@ final class NoteBar {
         this.ui = ui;
         this.registry = registry;
         this.lease = lease;
-        note = ui.flat("", v -> request(Action.EDIT));
+        note = ui.flat("", v -> chooseNote());
         note.setSaveEnabled(false);
         note.setSingleLine(true);
         note.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
@@ -59,7 +59,7 @@ final class NoteBar {
         main.removeCallbacks(hide);
         shown = false;
         note.setText(present ? "••••@••••" : "添加邮箱");
-        note.setContentDescription(present ? "邮箱已遮挡，编辑备注" : "添加邮箱备注");
+        note.setContentDescription(present ? "邮箱已遮挡，管理备注" : "添加邮箱备注");
         reveal.setText("显示");
         reveal.setVisibility(present ? View.VISIBLE : View.GONE);
         copy.setVisibility(present ? View.VISIBLE : View.GONE);
@@ -80,21 +80,46 @@ final class NoteBar {
         }
     }
 
-    private void request(Action action) {
+    private void chooseNote() {
         if (busy() || !host.noteAllowed() || !host.hasWindowFocus()) return;
+        if (!present) { request(Action.EDIT); return; }
+        mask();
+        int id = ++epoch;
+        AlertDialog choices = new AlertDialog.Builder(host).setTitle("本机邮箱备注")
+                .setItems(new String[]{"编辑备注", "清除备注"}, (d, which) -> {
+                    if (epoch != id || editor != d || !host.noteAllowed()) return;
+                    close();
+                    // The explicit action came from our own focused modal. Focus must
+                    // return to this Activity before any asynchronous result is delivered.
+                    request(which == 0 ? Action.EDIT : Action.CLEAR, true);
+                }).setNegativeButton("取消", null).create();
+        editor = choices;
+        editor.setOnDismissListener(d -> { if (epoch == id && editor == d) close(); });
+        editor.show();
+    }
+
+    private void request(Action action) { request(action, false); }
+
+    private void request(Action action, boolean fromOwnDialog) {
+        if (busy() || !host.noteAllowed() || (!fromOwnDialog && !host.hasWindowFocus())) return;
         mask();
         int id = ++epoch;
         loading = true;
         new Thread(() -> {
             try {
                 EmailNote value = snapshot();
-                SecretKey key = VaultKey.forNote(lease.entry.id, action == Action.EDIT && !value.present());
+                // Clearing a local note does not access or regenerate its encryption key.
+                SecretKey key = action == Action.CLEAR ? null :
+                        VaultKey.forNote(lease.entry.id, action == Action.EDIT && !value.present());
                 main.post(() -> {
                     if (epoch != id) return;
                     loading = false;
                     if (!host.noteAllowed() || !host.hasWindowFocus()) return;
                     try {
-                        if (action == Action.EDIT) {
+                        if (action == Action.CLEAR) {
+                            if (value.present()) confirmClear(id, value);
+                            else refresh();
+                        } else if (action == Action.EDIT) {
                             if (value.present()) value.deliver(key, text -> edit(id, key, value, text));
                             else edit(id, key, value, "");
                         } else if (action == Action.COPY) {
@@ -127,6 +152,26 @@ final class NoteBar {
         extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
         clip.getDescription().setExtras(extras);
         host.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+    }
+
+    private void confirmClear(int id, EmailNote value) {
+        AlertDialog confirm = new AlertDialog.Builder(host)
+                .setTitle("清除账号 " + lease.entry.slot + " 的本机邮箱备注？")
+                .setMessage("仅移除此空间的邮箱备注。不会删除账号、网站登录、密码或系统剪贴板。")
+                .setPositiveButton("清除备注", null).setNegativeButton("取消", null).create();
+        editor = confirm;
+        confirm.setOnDismissListener(d -> { if (epoch == id && editor == d) close(); });
+        confirm.show();
+        confirm.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        confirm.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (epoch != id || editor != confirm || !confirm.isShowing() || !host.noteAllowed()) return;
+            try {
+                value.remove();
+                close();
+                refresh();
+                ui.notice("本机邮箱备注已清除");
+            } catch (IOException | RuntimeException failed) { fail(id); }
+        });
     }
 
     private void edit(int id, SecretKey key, EmailNote value, String text) {

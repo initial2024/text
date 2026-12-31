@@ -68,6 +68,14 @@ final class EmailNote {
         } finally { Arrays.fill(bytes, (byte)0); }
     }
 
+    void remove() throws IOException {
+        if (!present()) throw new IOException("no note");
+        registry.whileActive(lease, () -> {
+            current();
+            Files.delete(file);
+        });
+    }
+
     void save(SecretKey key, String note) throws IOException, GeneralSecurityException {
         if (!valid(note)) throw new IOException();
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");

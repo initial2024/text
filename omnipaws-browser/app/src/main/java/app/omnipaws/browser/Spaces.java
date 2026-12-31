@@ -6,11 +6,13 @@ import java.nio.channels.FileLock;
 import java.nio.file.*;
 import java.util.*;
 import java.util.zip.CRC32;
+import java.util.regex.Pattern;
 
 /** One small, private registry. No URLs, cookies, passwords or page state. */
 final class Spaces {
     static final int LIMIT = 8;
     private static final int MAGIC = 0x50415701;
+    private static final Pattern TOKEN = Pattern.compile("[a-f0-9]{32}");
     private static final Object MONITOR = new Object();
     private final Path root, data, marker;
     private final Replace replace;
@@ -175,7 +177,7 @@ final class Spaces {
             if (n == 0 || n > LIMIT) throw new IOException("bad count");
             for (int slot = 1; slot <= n; slot++) {
                 String id = in.readUTF(), name = in.readUTF();
-                if (!id.matches("[a-f0-9]{32}") || !name.equals(label(name))) throw new IOException("bad entry");
+                if (!TOKEN.matcher(id).matches() || !name.equals(label(name))) throw new IOException("bad entry");
                 for (Entry e : state.entries) if (e.id.equals(id) || e.name.equalsIgnoreCase(name))
                     throw new IOException("duplicate entry");
                 state.entries.add(new Entry(slot, id, name));
@@ -183,7 +185,7 @@ final class Spaces {
             int active = in.readUnsignedByte();
             if (active != 0) {
                 String ticket = in.readUTF();
-                if (active > n || !ticket.matches("[a-f0-9]{32}")) throw new IOException("bad lease");
+                if (active > n || !TOKEN.matcher(ticket).matches()) throw new IOException("bad lease");
                 state.active = new Lease(state.at(active), ticket);
             }
             if (in.readInt() != (int) crc.getValue() || in.read() != -1) throw new IOException("bad checksum");

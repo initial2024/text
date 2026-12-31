@@ -191,16 +191,17 @@ public final class PrivacyChecks {
         ok(guard.open(PAGE, true) == null, "destroyed");
 
         Spaces registry = new Spaces(root.toFile());
-        SiteRules rules = new SiteRules(root.toFile(), registry.active(1).entry.id);
+        Spaces.Lease active = registry.active(1);
+        SiteRules rules = new SiteRules(root.toFile(), active.entry.id);
         Set<SiteRules.Kind> camera = EnumSet.of(CAMERA);
         SiteRules.Prompt multi = rules.ask(PAGE, SITE, EnumSet.of(CAMERA, MICROPHONE), 1);
         SiteRules.Prompt block = rules.ask(PAGE, SITE, camera, 1);
-        ok(!rules.decide(block, BLOCK, () -> true, () -> false), "record explicit block");
-        ok(!rules.decide(multi, REMEMBER, () -> true, () -> true) && rules.list().size() == 1, "late mixed grant");
+        ok(!rules.decide(block, BLOCK, registry, active, () -> true, () -> false), "record explicit block");
+        ok(!rules.decide(multi, REMEMBER, registry, active, () -> true, () -> true) && rules.list().size() == 1, "late mixed grant");
         ok(rules.ask(PAGE, SITE, EnumSet.of(MICROPHONE, CAMERA), 2) == null, "blocked component");
         SiteRules.Prompt pending = rules.ask(PAGE, SITE, EnumSet.of(MICROPHONE), 2);
-        rules.revoke(SiteRules.key(CAMERA, SITE));
-        ok(!rules.decide(pending, ONCE, () -> true, () -> true), "revoked while pending");
+        rules.revoke(SiteRules.key(CAMERA, SITE), registry, active, () -> true);
+        ok(!rules.decide(pending, ONCE, registry, active, () -> true, () -> true), "revoked while pending");
         ok(rules.list().isEmpty(), "no revival");
         ok(PageSelection.previewable("Sign in") && PageSelection.previewable("中\n英"), "preview");
         for (String bad : new String[]{null, " ", "x".repeat(2001), "\u202eabc", "x\0", "\ud800"})

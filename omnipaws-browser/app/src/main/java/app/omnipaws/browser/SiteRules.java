@@ -15,12 +15,20 @@ final class SiteRules {
     private static final int LIMIT = 256;
     private final Path folder, file;
     private final String space;
+    interface BeforePublish { void run() throws IOException; }
+    private final BeforePublish beforePublish;
 
     SiteRules(File directory, String id) {
+        this(directory, id, () -> {});
+    }
+
+    // Test seam runs after a complete temporary write and before acquiring the lease lock.
+    SiteRules(File directory, String id, BeforePublish beforePublish) {
         if (!id.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("bad space");
         space = id;
         folder = directory.toPath();
         file = folder.resolve("permissions-" + id);
+        this.beforePublish = Objects.requireNonNull(beforePublish);
     }
 
     static final class Prompt {
@@ -65,17 +73,42 @@ final class SiteRules {
         return rows;
     }
 
-    private void commit(Properties rows) throws IOException {
+    private Path stage(Properties rows) throws IOException {
         rows.setProperty(VERSION, UUID.randomUUID().toString());
         if (rows.size() > LIMIT + 1) throw new IOException("permission limit");
         Path tmp = Files.createTempFile(folder, "permission-", ".new");
+        boolean ready = false;
         try {
             try (FileOutputStream out = new FileOutputStream(tmp.toFile())) {
                 rows.store(out, null);
                 out.getFD().sync();
             }
             if (Files.size(tmp) > 131072) throw new IOException("permission size");
-            Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            ready = true;
+            return tmp;
+        } finally {
+            if (!ready) Files.deleteIfExists(tmp);
+        }
+    }
+
+    private boolean bound(Spaces registry, Spaces.Lease lease) {
+        return registry != null && lease != null && space.equals(lease.entry.id);
+    }
+
+    // Lock order is SiteRules.LOCK -> Spaces lease lock. The supplied predicate must
+    // only inspect local lifecycle/document state and OS permissions, never Spaces.
+    private boolean publish(Properties rows, String revision, Spaces registry,
+                            Spaces.Lease lease, BooleanSupplier allowed) throws IOException {
+        Path tmp = stage(rows);
+        try {
+            beforePublish.run();
+            boolean[] committed = {false};
+            registry.whileActive(lease, () -> {
+                if (!revision.equals(read().getProperty(VERSION, "")) || !allowed.getAsBoolean()) return;
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                committed[0] = true;
+            });
+            return committed[0];
         } finally { Files.deleteIfExists(tmp); }
     }
 
@@ -89,11 +122,17 @@ final class SiteRules {
         }
     }
 
-    void revoke(String key) throws IOException {
+    void revoke(String key, Spaces registry, Spaces.Lease lease,
+                BooleanSupplier localLive) throws IOException {
         synchronized (LOCK) {
+            if (!bound(registry, lease) || !localLive.getAsBoolean()) throw new IOException("expired revocation");
             Properties rows = read();
+            String revision = rows.getProperty(VERSION, "");
             rows.remove(key);
-            commit(rows); // Invalidate even an open prompt with no previous record.
+            // Invalidate even an open prompt with no previous record, but only
+            // publish while the originating space still owns its exact lease.
+            if (!publish(rows, revision, registry, lease, localLive))
+                throw new IOException("expired revocation");
         }
     }
 
@@ -116,21 +155,25 @@ final class SiteRules {
     }
 
     // A remembered sensitive grant still needs an explicit current click and OS permission.
-    boolean decide(Prompt prompt, Choice choice, BooleanSupplier live, BooleanSupplier system)
-            throws IOException {
+    boolean decide(Prompt prompt, Choice choice, Spaces registry, Spaces.Lease lease,
+                   BooleanSupplier localLive, BooleanSupplier system) throws IOException {
         synchronized (LOCK) {
-            if (prompt == null || prompt.used || !space.equals(prompt.space)) return false;
+            if (prompt == null || prompt.used || !space.equals(prompt.space) || !bound(registry, lease)) return false;
             prompt.used = true;
-            if (choice == null || choice == Choice.DENY || !live.getAsBoolean()) return false;
+            if (choice == null || choice == Choice.DENY || !localLive.getAsBoolean()) return false;
             Properties rows = read();
             if (!prompt.revision.equals(rows.getProperty(VERSION, ""))) return false;
-            if (choice != Choice.BLOCK && !system.getAsBoolean()) return false;
+            BooleanSupplier allowed = () -> localLive.getAsBoolean() &&
+                    (choice == Choice.BLOCK || system.getAsBoolean());
+            if (!allowed.getAsBoolean()) return false;
             if (choice == Choice.REMEMBER || choice == Choice.BLOCK) {
                 for (Kind kind : prompt.kinds) rows.setProperty(key(kind, prompt.origin), choice.name());
-                if (!live.getAsBoolean()) return false;
-                commit(rows);
+                return publish(rows, prompt.revision, registry, lease, allowed) && choice != Choice.BLOCK;
             }
-            return choice != Choice.BLOCK && live.getAsBoolean() && system.getAsBoolean();
+            boolean[] approved = {false};
+            registry.whileActive(lease, () -> approved[0] =
+                    prompt.revision.equals(read().getProperty(VERSION, "")) && allowed.getAsBoolean());
+            return approved[0];
         }
     }
 }

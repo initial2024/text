@@ -15,6 +15,8 @@ final class SitePanel {
     private final Ui ui;
     private final SiteRules rules;
     private final PageGate gate;
+    private final Spaces registry;
+    private final Spaces.Lease lease;
     private boolean foreground;
     private AlertDialog dialog;
     private Pending pending;
@@ -31,11 +33,13 @@ final class SitePanel {
         }
     }
 
-    SitePanel(BrowserActivity activity, Ui ui, PageGate gate, String id) {
+    SitePanel(BrowserActivity activity, Ui ui, PageGate gate, Spaces registry, Spaces.Lease lease) {
         this.activity = activity;
         this.ui = ui;
         this.gate = gate;
-        rules = new SiteRules(activity.getNoBackupFilesDir(), id);
+        this.registry = registry;
+        this.lease = lease;
+        rules = new SiteRules(activity.getNoBackupFilesDir(), lease.entry.id);
     }
 
     void resume() { foreground = true; }
@@ -102,9 +106,14 @@ final class SitePanel {
         return true;
     }
 
-    private boolean live(SiteRules.Prompt p) {
-        return foreground && activity.interactive() && gate.owns(p.generation, activity.page()) &&
+    // Safe to evaluate with the local registry lease lock held: no nested Spaces read.
+    private boolean localLive(SiteRules.Prompt p) {
+        return foreground && activity.locallyInteractive() && gate.owns(p.generation, activity.page()) &&
                 p.page.equals(activity.page());
+    }
+
+    private boolean live(SiteRules.Prompt p) {
+        return localLive(p) && activity.owner();
     }
 
     private void ask(String origin, Set<SiteRules.Kind> kinds, Object reference, Consumer<Boolean> answer) {
@@ -144,8 +153,13 @@ final class SitePanel {
                         return;
                     }
                     boolean approved = false;
-                    try { approved = rules.decide(p, choice, () -> live(p), () -> granted(kinds)); }
-                    catch (IOException | RuntimeException failure) { ui.notice("网站记录不可用，已拒绝"); }
+                    try {
+                        approved = rules.decide(p, choice, registry, lease,
+                                () -> localLive(p), () -> granted(kinds));
+                    } catch (IOException | RuntimeException failure) { ui.notice("网站记录不可用，已拒绝"); }
+                    // A valid persistent choice may precede a later switch. Do not
+                    // deliver the old WebView callback if ownership has since expired.
+                    if (approved && (!live(p) || !granted(kinds))) approved = false;
                     if (approved) inUse.addAll(kinds);
                     answer.accept(approved);
                 }).setOnCancelListener(d -> { if (pending == action) cancel(); }).show();
@@ -175,9 +189,10 @@ final class SitePanel {
             dialog = new AlertDialog.Builder(activity).setTitle("撤销并恢复询问？")
                     .setMessage(labels.get(index)).setNegativeButton("取消", null)
                     .setPositiveButton("撤销", (x, n) -> {
-                        if (!foreground || !activity.owner()) return;
+                        if (dialog != x || !foreground || !activity.locallyForeground() || !activity.owner()) return;
                         try {
-                            rules.revoke(ids.get(index));
+                            rules.revoke(ids.get(index), registry, lease,
+                                    () -> dialog == x && foreground && activity.locallyForeground());
                             ui.notice("已撤销网站记录");
                         } catch (IOException | RuntimeException failure) {
                             ui.notice("未能确认撤销，请重新检查");
