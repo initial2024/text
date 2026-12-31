@@ -63,3 +63,11 @@ bash geckoview-probe/verify.sh
 使用官方 Gradle 9.6.0、完整 JDK、SDK 和已准备的隔离离线缓存，运行 `bash geckoview-probe/verify-graph.sh`。它只复核两种配置、文件摘要、CRC 和类名投影，不链接引擎、不触发下载或包装输出。
 
 完整 AGP Java 编译的单独尝试仍未通过：此前仅 JRE 的编译器能力不足已通过取得完整 JDK 解决；官方 SDK37.2 ZIP 与 android.jar 已核验，但手动解包后 AGP 无法登记定位 `android-37.2` 编译目标。已取得官方 Android SDK 命令行工具，正常 `sdkmanager --list_installed` 转向 Android CLI 时报告连接被拒绝。不得修改 SDK 版本标记、忽略 AAR metadata、绕过许可证或采用不匹配 SDK。下次需通过正式 SDK 管理器正确登记 SDK37.2，再执行 AGP 元数据、重复类和 Java 编译门禁；独立实际 javac API 编译和 Gradle 依赖图已经通过，与此未通过的完整 AGP 编译明确分开。
+
+## 正式 SDK 安装与完整探针 AGP 源码编译已通过（2026-12-31）
+
+用户另行明确授权正式 SDK 安装及必要许可后，使用 [Google 官方 Linux Android CLI 软件仓库](https://developer.android.com/tools/agents/android-cli/download) 在独立构建目录完成安装。Google [官方签名主键](https://www.google.com/linuxrepositories/) 指纹 `EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796` 验证签名 InRelease，再逐级核对 Packages SHA-256 与 amd64 deb 的大小/摘要：Android CLI 1.1.17205650，6,431,186 bytes，SHA-256 `393800a0d3ad1d1620bc7a3a8396a42df35cb8061c89aec6105f71934f28183c`。只在隔离目录解包并正常运行官方 CLI（`--no-metrics`），未更改系统包源或用户全局设置；使用正式安装命令 `android --no-metrics --sdk=<isolated-sdk> sdk install 'platforms;android-37.2@2'` 和 `sdk install 'build-tools;36.0.0'`，工具自身生成真实 `package.xml` 及必要 SDK 许可记录；没有人工制作或伪造登记和许可。实际安装的 Platform 37.2 revision 2 android.jar 与上表 SHA-256 完全一致，Build Tools 36.0.0 aapt2 SHA-256 `1a6a396b9cd071f7040071fdd108718cb98c3c9f4960044f373b288993d19eb7`。此前 SDK 目标未登记的阻断已解除。
+
+实际使用上述完整 JDK、Gradle 9.6.0、AGP 9.5.3、SDK37.2 正式安装目录与已验收的离线依赖缓存，在独立临时探针项目执行 `:probe:checkReleaseAarMetadata :probe:checkReleaseDuplicateClasses :probe:compileReleaseJavaWithJavac`：9 个 Gradle 任务执行并成功退出，实际编译 4 个 Java 源文件、17 个 class，没有 APK/AAB/AAR 输出。没有启动 GeckoView、连接设备或运行浏览器。使用官方安装的 aapt2 作为 Gradle 构建工具覆盖项，保留 AGP 要求检查，不压低 SDK、不屏蔽失败；存在该覆盖项实验性以及未安装 platform-tools 的警告，后者不影响源码编译，不代表设备可测试。
+
+复现：在正式安装且已有许可的独立 SDK、完整 JDK 和已校验的 Gradle 9.6 离线缓存中运行 `bash geckoview-probe/verify-android-source.sh`。它先复核锁与制品账本，再将当前 Space/WebPolicy/Gecko probe 四个源码复制到临时独立工程，仅运行上述三个 AGP 门禁，检查 17 个编译 class 和零 APK/AAB/AAR 后清理临时目录。原 WebView app 构建配置和数据完全不变。此验收仅为完整**探针源码编译**，不是完整可用的 GeckoView 浏览器或系统隔离验证；真实引擎接入、设备端隔离、文件/翻译/权限/密码管理功能迁移、正常应用专属代理及设备 RAM/存储仍需独立实现、验证和后续明确授权。
