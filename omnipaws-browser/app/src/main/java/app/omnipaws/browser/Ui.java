@@ -30,19 +30,25 @@ final class Ui {
         a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         a.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         root.setBackgroundColor(bg);
-        root.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        if (android.os.Build.VERSION.SDK_INT >= 29)
-            root.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+        excludeSensitiveView(root);
         root.setFitsSystemWindows(true);
         a.setContentView(root);
     }
 
     void protect(android.app.AlertDialog dialog, View body) {
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        body.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        if (android.os.Build.VERSION.SDK_INT >= 29)
-            body.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+        excludeSensitiveView(body);
         body.setSaveEnabled(false);
+    }
+
+    private static void excludeSensitiveView(View view) {
+        view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        // Both callers set FLAG_SECURE before attaching the view. Android 10
+        // supports that window-level content capture opt-out, but the public
+        // per-view content capture setter and constant were added in API 30.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            view.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+        }
     }
 
     LinearLayout box(boolean row, int padding) {

@@ -46,6 +46,7 @@ tasks.register('verifyBrowserGraph') {
 GRADLE
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$tmp/local.properties"
 (cd "$root"; bash tests/run.sh; bash tests/run-privacy.sh; bash tests/run-registry-cost.sh)
+python3 -B "$root/tests/check-ui-privacy.py" "$ANDROID_HOME/platforms/android-37.2/data/api-versions.xml"
 (cd "$tmp"; gradle --offline --no-daemon --console=plain --no-scan --max-workers=1 \
     "-Dorg.gradle.java.home=$JAVA_HOME" "-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/36.0.0/aapt2" \
     -Pandroid.builder.sdkDownload=false :app:verifyBrowserGraph :app:checkReleaseAarMetadata \

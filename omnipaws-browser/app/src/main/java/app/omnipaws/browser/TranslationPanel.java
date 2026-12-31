@@ -76,7 +76,14 @@ final class TranslationPanel {
                 unschedule();
                 long id = flow.submit(input.getText().toString(), toChinese, Build.VERSION.SDK_INT >= 31,
                         owner, networkAllowed, consent::isChecked,
-                        (text, direction, allowed, answer) -> DeviceTranslation.start(ui.a, text, direction, allowed, answer),
+                        (text, direction, allowed, answer) -> {
+                            // Check again at the platform adapter boundary, not only in the dispatcher.
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                answer.accept("此系统仅支持内置词条");
+                                return null;
+                            }
+                            return DeviceTranslation.start(ui.a, text, direction, allowed, answer);
+                        },
                         value -> { unschedule(); result.setText(value); });
                 if (flow.pending(id)) {
                     timeout = () -> flow.timeout(id, () -> owner.getAsBoolean() && networkAllowed.getAsBoolean()

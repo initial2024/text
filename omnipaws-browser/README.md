@@ -72,3 +72,8 @@ bash verify.sh
 地址栏的手动编辑和最新引擎地址分别维护。输入、选中或粘贴网址时，重定向与页面提交不会清除编辑内容；界面另示最近已确认的网页来源或未确认状态。可点击「恢复网页地址」丢弃草稿，不会自动访问新网址；点击「前往」或明确后退、前进、刷新才进入相应的已有导航逻辑。旋转重新创建 Activity 时，不在系统 saved instance state 保存网址或私密草稿，不自动重新加载网站。
 
 用户选择保存位置后，取消、导航或异常失败可留下空文件或部分文件。本应用对一次保存操作给出最多一次通用结果或文件可能不完整的提示，不在跨空间提示中包含网址、文件名或账号内容，不删除用户文件，也不自动重试。若系统在进程被杀时丢弃回调，不能保证提示一定显示。上述变化使用合成 JVM 状态和正式 SDK 源码编译验收，未证明 Android WebView 实际回调顺序、布局或文件提供器行为。
+
+
+### Android 10/11 视图隐私兼容边界
+
+活动和私密对话框均在附加内容前设置 [FLAG_SECURE](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE)，仍保留排除自动填充的视图设置。Android 10（API 29）使用系统公开的窗口级内容捕获退出机制；[View.setImportantForContentCapture](https://developer.android.com/reference/android/view/View#setImportantForContentCapture(int)) 和相关排除后代常量在 API 30 才成为公开 API，因此仅在 Android 11 及以上追加视图级排除，不在旧设备调用不可用方法。Android 官方 [ContentCaptureManager](https://developer.android.com/reference/android/view/contentcapture/ContentCaptureManager) 文档也将 FLAG_SECURE 列为停用内容捕获的方式。未引入隐藏 API 或系统级修改；实际设备及 OEM 行为仍需验收。系统翻译仍仅在 API 31+ 使用，直接调用适配器前再次验证系统版本。最低 API 28、目标 API 35 保持不变。
