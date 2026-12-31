@@ -74,6 +74,7 @@ public final class OverlayAttachmentDraft {
             }
         }
         void report(String message){
+            if(!ticket.current())return;
             synchronized(OverlayAttachmentDraft.class){
                 if(current())OverlayAttachmentDraft.report(message);
             }
@@ -122,12 +123,35 @@ public final class OverlayAttachmentDraft {
     public static String reply(){
         MainAccountRequestGuard.Ticket ticket;
         synchronized(OverlayAttachmentDraft.class){ticket=owner;}
+        return replyFor(ticket);
+    }
+    // A previous text-tab attachment pointer cannot read a newly selected file.
+    static String replyFor(MainAccountRequestGuard.Ticket ticket){
         if(ticket==null||!ticket.current())return "";
         synchronized(OverlayAttachmentDraft.class){return ticket==owner?reply:"";}
     }
-    public static synchronized int replySourceChars() { return replySourceChars; }
-    public static synchronized int replyStoredChars() { return reply.length(); }
-    public static synchronized boolean replyTruncated() { return replyTruncated; }
+    static final class ReplyInfo {
+        final int source,stored;
+        final boolean truncated;
+        ReplyInfo(int source,int stored,boolean truncated){
+            this.source=source;this.stored=stored;this.truncated=truncated;
+        }
+    }
+    private static final ReplyInfo EMPTY_INFO=new ReplyInfo(0,0,false);
+    // Used by the owner-bound submission while holding the draft lock.
+    // Never perform native/UI ownership lookups while holding this monitor.
+    static synchronized ReplyInfo metadataFor(MainAccountRequestGuard.Ticket ticket){
+        return ticket!=null&&ticket==owner
+            ?new ReplyInfo(replySourceChars,reply.length(),replyTruncated):EMPTY_INFO;
+    }
+    private static ReplyInfo currentMetadata(){
+        MainAccountRequestGuard.Ticket ticket;
+        synchronized(OverlayAttachmentDraft.class){ticket=owner;}
+        return ticket!=null&&ticket.current()?metadataFor(ticket):EMPTY_INFO;
+    }
+    public static int replySourceChars() { return currentMetadata().source; }
+    public static int replyStoredChars() { return currentMetadata().stored; }
+    public static boolean replyTruncated() { return currentMetadata().truncated; }
     /** Keep complete recoverable text up to a clearly reported safety bound;
      * never quietly cut a reply at 16k or 8k characters.
      */
