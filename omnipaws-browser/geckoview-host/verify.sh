@@ -7,8 +7,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 app="$root/app/src/main/java/app/omnipaws/browser"
 mkdir -p "$tmp/pure" "$tmp/data" "$tmp/classes"
-javac -source 17 -target 17 -d "$tmp/pure" "$app"/{Spaces,LocalTools,WebPolicy,DownloadStore,ExportOutcome}.java \
-  "$root/geckoview-host/src/"{GeckoHostLifecycle,GeckoTranslationRequests,GeckoRouteGate,GeckoLobbyGate,GeckoPrivateDownload,GeckoExportPlan,GeckoFileExport}.java "$root/geckoview-backend/src/"{GeckoBrowserState,GeckoDownloadGate,GeckoPermissionSnapshot,GeckoEntryState}.java "$root/geckoview-probe/src/GeckoProbeOwnership.java" "$root/geckoview-host/tests/"{GeckoHostLifecycleChecks,GeckoTranslationChecks,GeckoRouteGateChecks,GeckoLobbyChecks,GeckoDownloadChecks,GeckoFileExportChecks,GeckoEntryChecks}.java
+javac -source 17 -target 17 -d "$tmp/pure" "$app"/{Spaces,LocalTools,WebPolicy,DownloadStore,ExportOutcome,PlatformGroup}.java \
+  "$root/geckoview-host/src/"{GeckoHostLifecycle,GeckoTranslationRequests,GeckoRouteGate,GeckoLobbyGate,GeckoPrivateDownload,GeckoExportPlan,GeckoFileExport,GeckoHomePage}.java "$root/geckoview-backend/src/"{GeckoBrowserState,GeckoDownloadGate,GeckoPermissionSnapshot,GeckoEntryState}.java "$root/geckoview-probe/src/GeckoProbeOwnership.java" "$root/geckoview-host/tests/"{GeckoHostLifecycleChecks,GeckoTranslationChecks,GeckoRouteGateChecks,GeckoLobbyChecks,GeckoDownloadChecks,GeckoFileExportChecks,GeckoEntryChecks,GeckoHomePageChecks}.java
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoHostLifecycleChecks "$tmp/data"
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoTranslationChecks "$tmp/data"
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoRouteGateChecks
@@ -16,6 +16,7 @@ java -cp "$tmp/pure" app.omnipaws.browser.GeckoLobbyChecks "$tmp/data"
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoDownloadChecks "$tmp/data"
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoFileExportChecks "$tmp/data"
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoEntryChecks "$tmp/data"
+java -cp "$tmp/pure" app.omnipaws.browser.GeckoHomePageChecks "$tmp/data"
 # Real local data-model regressions: grouping/default names and manual ledger/archive.
 bash "$root/tests/run.sh"
 bash "$root/tests/run-ledger.sh"
@@ -24,6 +25,7 @@ python3 -B "$root/geckoview-host/tests/check-lobby-wiring.py"
 python3 -B "$root/geckoview-host/tests/check-download-wiring.py"
 python3 -B "$root/geckoview-host/tests/check-permission-wiring.py"
 python3 -B "$root/geckoview-host/tests/check-export-wiring.py"
+python3 -B "$root/geckoview-host/tests/check-home-wiring.py"
 python3 -B "$root/geckoview-host/tests/check-entry-wiring.py" "$(dirname "$ANDROID_37_2_JAR")/data/api-versions.xml"
 unzip -p "$GECKO_AAR" classes.jar > "$tmp/gecko.jar"
 python3 -B "$root/geckoview-host/tests/check-prepared-project.py"

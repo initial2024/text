@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 final class GeckoLobby {
     private final Ui ui;
     private final Spaces spaces;
+    private final GeckoHomePage homes;
     private final GeckoLobbyGate gate;
     private final BooleanSupplier mayBrowse;
     private final Consumer<Spaces.Entry> enter;
@@ -31,9 +32,9 @@ final class GeckoLobby {
     private AlertDialog shown;
     private EditText draft;
 
-    GeckoLobby(Ui ui, Spaces spaces, LinearLayout cards, BooleanSupplier ready,
+    GeckoLobby(Ui ui, Spaces spaces, LinearLayout cards, GeckoHomePage homes, BooleanSupplier ready,
                BooleanSupplier mayBrowse, Consumer<Spaces.Entry> enter) {
-        this.ui = ui; this.spaces = spaces; this.enter = enter;
+        this.ui = ui; this.spaces = spaces; this.enter = enter; this.homes=homes;
         this.gate = new GeckoLobbyGate(ready);
         this.mayBrowse = mayBrowse;
         ledger = new LedgerPanel(ui, spaces, this::refresh);
@@ -131,6 +132,12 @@ final class GeckoLobby {
         }
         if (opened) {
             if (category == null) ui.add(box, ui.text("分类记录不可用；可手动修复分类，不改变原身份。", 13, ui.muted, false), 6);
+            if (GeckoHomePage.fixed(category)!=null && !searching) {
+                boolean enabled=homes.enabled(category);
+                ui.add(box,ui.button("进入时打开平台官网："+(enabled?"开启":"关闭"),false,v -> {
+                    if(rowAction(presentation)) askHomePreference(category,enabled);
+                }),6);
+            }
             Ledger.prioritizeLobbyGroup(rows, now);
             for (PlatformGroup.Display row : rows) addSpace(box, row, now, presentation);
             if (rows.isEmpty()) ui.add(box, ui.text("没有匹配的本机空间", 13, ui.muted, false), 7);
@@ -205,6 +212,25 @@ final class GeckoLobby {
             }
         });
     }
+    private void askHomePreference(PlatformGroup group,boolean old) {
+        if(!action() || GeckoHomePage.fixed(group)==null) return;
+        if(homes.enabled(group)!=old){refresh();return;}
+        AlertDialog d=new AlertDialog.Builder(ui.a)
+                .setTitle((old?"关闭":"开启")+" · "+group.label+" 进入时打开官网")
+                .setMessage(old ? "之后进入该分类的空间时不自动前往官网。仍可在空间中手动打开。" :
+                        "之后仅在你手动进入此分类的空间、明确允许普通连接并且浏览器已就绪后，打开该平台原固定 HTTPS 官网一次。不登录、不自动切换、不另行选择网址。其它分类不改变。")
+                .setNegativeButton("取消",null).setPositiveButton(old?"确认关闭":"确认开启",null).create();
+        if(!dialog(d,null))return;
+        Button yes=d.getButton(AlertDialog.BUTTON_POSITIVE);yes.setFilterTouchesWhenObscured(true);
+        yes.setOnClickListener(v -> {
+            if(!owns(d))return;
+            boolean saved=homes.set(group,old,!old);
+            closeDialog(d);
+            ui.notice(saved?"已保存此分类的首页偏好":"未能确认保存，当前不自动打开官网");
+            refresh();
+        });
+    }
+
     private void create(PlatformGroup group) { form(group, null, false); }
     private void manage(PlatformGroup.Display row) {
         if (!loaded || !action()) return;

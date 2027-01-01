@@ -41,6 +41,10 @@ host	app/omnipaws/browser/GeckoExportPlan$Ticket.class
 host	app/omnipaws/browser/GeckoExportPlan.class
 host	app/omnipaws/browser/GeckoFileExport$Destination.class
 host	app/omnipaws/browser/GeckoFileExport.class
+host	app/omnipaws/browser/GeckoHomePage$Attempt.class
+host	app/omnipaws/browser/GeckoHomePage$Store.class
+host	app/omnipaws/browser/GeckoHomePage.class
+host	app/omnipaws/browser/GeckoHomePreferences.class
 host	app/omnipaws/browser/GeckoHostActivity$1.class
 host	app/omnipaws/browser/GeckoHostActivity$NoteAction.class
 host	app/omnipaws/browser/GeckoHostActivity.class

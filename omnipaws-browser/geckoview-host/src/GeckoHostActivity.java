@@ -55,6 +55,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private volatile GeckoRouteGate.Permit routePermit;
     private GeckoBrowserBackend backend;
     private GeckoLobby lobby;
+    private GeckoHomePage platformHomes;
     private LinearLayout routeStatusBox;
     private TextView entryFeedbackView;
     private String lastEntryFeedback;
@@ -99,6 +100,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         ui = new Ui(this);
         // Only this distinct future application's private directory; never the WebView app.
         spaces = new Spaces(getNoBackupFilesDir());
+        platformHomes = new GeckoHomePage(new GeckoHomePreferences(this));
         life = new GeckoHostLifecycle(spaces, Build.VERSION.SDK_INT < 29);
         if (processRoute == null) processRoute = new GeckoRouteGate(new GeckoRoutePreferences(this));
         route = processRoute;
@@ -209,7 +211,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         routeStatusBox = ui.box(false, 0);
         renderRouteStatus(routeStatusBox);
         ui.add(cards, routeStatusBox, 6);
-        lobby = new GeckoLobby(ui, spaces, cards,
+        lobby = new GeckoLobby(ui, spaces, cards, platformHomes,
                 () -> life.maySelect() && !closing && !isFinishing() && modal == null,
                 () -> route != null && route.directAllowed(), this::openSpace);
         ui.add(cards, ui.text("独立 Gecko 宿主未通过真机验收。基础浏览与本地工具可继续验证，其它功能保持不可用。", 13, ui.muted, false), 16);
@@ -324,6 +326,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         }
         opening = true;
         openingClosed = false;
+        GeckoHomePage.Attempt homeAttempt = new GeckoHomePage.Attempt(visit);
         try {
             renderBrowser(visit);
             GeckoBrowserBackend chosen = new GeckoBrowserBackend(spaces, this);
@@ -337,6 +340,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             startupStage = GeckoEntryState.Startup.READY;
             GeckoBrowserState.Snapshot snapshot = chosen.snapshot();
             if (snapshot != null) onState(snapshot);
+            initialPlatformHome(visit,chosen,snapshot,homeAttempt);
         } catch (IOException | RuntimeException | LinkageError unavailable) {
             lastEntryFeedback = startupStage.failed();
             endVisit(openingClosed, false, true);
@@ -345,6 +349,38 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             opening = false;
             openingClosed = false;
         }
+    }
+
+    private PlatformGroup groupFor(GeckoHostLifecycle.Visit visit) {
+        if(!current(visit))return null;
+        try{return PlatformGroup.parse(spaces.category(visit.lease));}
+        catch(IOException | RuntimeException unavailable){return null;}
+    }
+    private boolean initializedFor(GeckoHostLifecycle.Visit visit,GeckoBrowserBackend source,
+                                   GeckoBrowserState.Snapshot snapshot) {
+        return current(visit) && backend==source && startupStage==GeckoEntryState.Startup.READY &&
+                snapshot!=null && snapshot.slot==visit.lease.entry.slot && lastGeneration==snapshot.generation;
+    }
+    private void initialPlatformHome(GeckoHostLifecycle.Visit visit,GeckoBrowserBackend source,
+                                     GeckoBrowserState.Snapshot snapshot,GeckoHomePage.Attempt attempt) {
+        PlatformGroup category=groupFor(visit);
+        boolean pref=platformHomes.enabled(category);
+        boolean ready=initializedFor(visit,source,snapshot);
+        String target=attempt.once(visit,category,pref,ready,startupStage==GeckoEntryState.Startup.READY,
+                ready && snapshot.location==null && !snapshot.loading);
+        if(!pref)return;
+        if(target==null || groupFor(visit)!=category || !current(visit) || !source.loadUserAddress(target))
+            ui.notice("进入时打开平台官网未能确认；请手动打开，不会重试。");
+    }
+    private void manualPlatformHome(GeckoHostLifecycle.Visit visit,PlatformGroup expected) {
+        if(!free(visit) || backend==null){ui.notice("当前浏览空间尚未就绪");return;}
+        GeckoBrowserBackend source=backend;
+        GeckoBrowserState.Snapshot snapshot=source.snapshot();
+        String target=GeckoHomePage.manual(expected,groupFor(visit),current(visit),
+                startupStage==GeckoEntryState.Startup.READY,initializedFor(visit,source,snapshot));
+        if(target==null){ui.notice("当前平台分类、空间或浏览器状态未确认");return;}
+        cancelDownload();
+        if(!source.loadUserAddress(target) && current(visit)) ui.notice("未能提交平台官网，不会自动重试");
     }
 
     private void renderBrowser(GeckoHostLifecycle.Visit visit) {
@@ -417,6 +453,10 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         ui.share(local, ui.button("邮箱备注", false, v -> showNotes(visit)), 0);
         ui.share(local, ui.button("时区换算", false, v -> clock(visit)), 8);
         ui.add(tools, local, 0);
+        PlatformGroup category=groupFor(visit);
+        if(GeckoHomePage.fixed(category)!=null)
+            ui.add(tools,ui.button(category.label+" 官网 · 账号 "+visit.lease.entry.slot,false,
+                    v -> manualPlatformHome(visit,category)),6);
         ui.add(tools, ui.button("手动翻译", false, v -> translate(visit)), 6);
         ui.add(tools, ui.button("本空间私有下载", false, v -> showDownloads(visit)), 6);
         ui.add(tools, ui.button("本站权限（只读）", false, v -> showPermissionSnapshot(visit)), 6);
