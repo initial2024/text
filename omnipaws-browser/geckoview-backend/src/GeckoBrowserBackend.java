@@ -45,6 +45,7 @@ final class GeckoBrowserBackend {
         // No permission in this backend is implemented until real device gates pass.
         default void onPermissionDenied(GeckoBrowserState.PermissionNotice notice) {}
         default void onUnsupported(String capability) {}
+        default void onStartupStage(GeckoEntryState.Startup stage) {}
         // Return true only when the host has taken exclusive ownership of the actual response stream.
         default boolean onDownload(GeckoBrowserBackend source, GeckoDownloadGate.Offer offer,
                                    java.io.InputStream stream) { return false; }
@@ -100,6 +101,10 @@ final class GeckoBrowserBackend {
         return bound(chosen, observed) && foreground() && state.live(chosen, observed);
     }
 
+    private void startup(GeckoEntryState.Startup stage) {
+        try { host.onStartupStage(stage); } catch (RuntimeException ignored) { /* diagnostic only */ }
+    }
+
     GeckoView open(Context context, Spaces.Lease lease) throws IOException {
         uiThread();
         if (context == null || processPoisoned || processOwner != null || binding != null || !foreground())
@@ -112,7 +117,9 @@ final class GeckoBrowserBackend {
         binding = chosen;
         processOwner = this;
         try {
+            startup(GeckoEntryState.Startup.RUNTIME);
             if (runtime == null) runtime = GeckoRuntime.create(app);
+            startup(GeckoEntryState.Startup.SESSION);
             GeckoSessionSettings settings = new GeckoSessionSettings.Builder()
                     .contextId(chosen.contextId).usePrivateMode(false).build();
             if (!chosen.contextId.equals(settings.getContextId()))
@@ -122,15 +129,18 @@ final class GeckoBrowserBackend {
             if (!state.attach(chosen, created) || !live(chosen, created))
                 throw new IOException("space changed during session creation");
             install(chosen, created);
+            startup(GeckoEntryState.Startup.VIEW);
             GeckoView attached = new GeckoView(context);
             view = attached;
             attached.setAutofillEnabled(false);
             attached.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-            if (Build.VERSION.SDK_INT >= 29)
+            if (GeckoEntryState.contentCaptureSupported(Build.VERSION.SDK_INT))
                 attached.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
             if (!live(chosen, created)) throw new IOException("space changed before session open");
+            startup(GeckoEntryState.Startup.OPEN);
             created.open(runtime);
             if (!live(chosen, created)) throw new IOException("space changed before view attachment");
+            startup(GeckoEntryState.Startup.ATTACH);
             attached.setSession(created);
             if (!live(chosen, created)) throw new IOException("space changed while opening");
             return attached; // no automatic URL, login, restore or account switch

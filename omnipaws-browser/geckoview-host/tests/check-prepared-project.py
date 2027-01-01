@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as d:
     tmp = Path(d).resolve()
     a,b = tmp/'a',tmp/'b'
     expected = project(source)
-    assert prepare(source,a) == prepare(source,b) == verify(source,a) == len(expected) == 49
+    assert prepare(source,a) == prepare(source,b) == verify(source,a) == len(expected) == 50
     assert (a/'SOURCE_RECEIPT.tsv').read_bytes() == (b/'SOURCE_RECEIPT.tsv').read_bytes()
     reject(lambda: prepare(source,a), "nonempty destination")
     reject(lambda: prepare(source,source/'unexpected'), "inside source")
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as d:
     cfg.write_bytes(proper.replace(b"useLegacyPackaging = false", b"useLegacyPackaging = true"))
     reject(lambda: verify(source,a), "legacy native storage policy")
     cfg.write_bytes(proper)
-    assert verify(source,a)==49
+    assert verify(source,a)==50
     replica=tmp/'source'; shutil.copytree(source,replica)
     new=replica/'geckoview-host/src/Extra.java'; new.write_text("class Extra {}")
     reject(lambda: project(replica), "unreviewed Gecko code"); new.unlink()

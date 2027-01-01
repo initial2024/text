@@ -55,6 +55,10 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private volatile GeckoRouteGate.Permit routePermit;
     private GeckoBrowserBackend backend;
     private GeckoLobby lobby;
+    private LinearLayout routeStatusBox;
+    private TextView entryFeedbackView;
+    private String lastEntryFeedback;
+    private GeckoEntryState.Startup startupStage = GeckoEntryState.Startup.HOST;
     private GeckoPrivateDownload pendingDownload;
     private Runnable downloadTimeout;
     private GeckoPermissionSnapshot.Ticket permissionRead;
@@ -172,6 +176,8 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private void closeLobby() {
         GeckoLobby old = lobby;
         lobby = null;
+        routeStatusBox = null;
+        entryFeedbackView = null;
         if (old != null) old.close();
     }
 
@@ -186,6 +192,11 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         scroll.addView(cards);
         ui.add(cards, ui.text("OmniPaws · GeckoView", 22, ui.teal, true), 8);
         ui.add(cards, ui.text("手动选择本机空间；不会迁移或读取旧版账号。", 14, ui.muted, false), 8);
+        entryFeedbackView = ui.text(lastEntryFeedback == null ?
+                (route != null && route.directAllowed() ? "普通浏览已确认，可以选择空间点进入。" :
+                "首次使用：先确认普通网页连接，然后点击进入。不会自动联网或登录。") : lastEntryFeedback,
+                14, ui.ink, true);
+        ui.add(cards, entryFeedbackView, 8);
         if (life.blocked()) {
             ui.add(cards, ui.text("引擎或归属释放未确认。本次进程不再打开空间，请退出后核查。", 16, ui.ink, true), 18);
             ui.add(cards, ui.button("退出", false, v -> finish()), 12);
@@ -195,7 +206,9 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             renderExportStage(cards);
             return; // no lobby, selection or route change during a file-only handoff
         }
-        renderRouteStatus(cards);
+        routeStatusBox = ui.box(false, 0);
+        renderRouteStatus(routeStatusBox);
+        ui.add(cards, routeStatusBox, 6);
         lobby = new GeckoLobby(ui, spaces, cards,
                 () -> life.maySelect() && !closing && !isFinishing() && modal == null,
                 () -> route != null && route.directAllowed(), this::openSpace);
@@ -204,18 +217,37 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         root.requestFocus();
     }
 
+    private void entryFeedback(String message) {
+        lastEntryFeedback = message;
+        if (entryFeedbackView != null) entryFeedbackView.setText(message);
+        ui.notice(message);
+    }
+
+    private void refreshRoutePresentation() {
+        if (routeStatusBox == null || lobby == null || !life.maySelect()) {
+            renderHall();
+            return;
+        }
+        routeStatusBox.removeAllViews();
+        renderRouteStatus(routeStatusBox);
+        lobby.connectionChanged();
+    }
+
     private void renderRouteStatus(LinearLayout cards) {
-        if (route == null) return;
+        if (route == null) {
+            ui.add(cards, ui.text("连接状态未确认，暂时不能进入网页空间。",14,ui.ink,true),8);
+            return;
+        }
         if (route.directAllowed()) {
-            ui.add(cards, ui.text("普通网页连接（没有 OmniPaws 代理保护）", 14, ui.ink, true), 6);
+            ui.add(cards, ui.text("已确认普通浏览（无应用内代理）。点击进入后还需手动打开网址。", 14, ui.ink, true), 6);
             ui.add(cards, ui.button("要求代理并暂停网页", false, v -> requireProxy(null)), 8);
         } else {
             String label = route.mode() == GeckoRouteGate.Mode.PROXY_REQUIRED ?
-                    "已要求代理，代理尚不可用" : "尚未确认本次普通网页连接";
+                    "已要求代理，代理尚不可用" : "普通网页连接尚未确认";
             if (!route.saved()) label += "；未找到或未确认保存的选择";
-            ui.add(cards, ui.text(label + "。网页访问已暂停；已开始或后台网络不能保证立即停止。",
+            ui.add(cards, ui.text(label + "。网页访问已暂停。先确认普通浏览，再点空间的进入；不会自动直连。已开始或后台网络不能保证立即停止。",
                     14, ui.ink, true), 8);
-            ui.add(cards, ui.button("确认普通浏览（无代理）", false, v -> chooseDirect()), 8);
+            ui.add(cards, ui.button("先确认普通网页连接（无代理）", false, v -> chooseDirect()), 8);
             if (route.mode() != GeckoRouteGate.Mode.PROXY_REQUIRED || !route.saved())
                 ui.add(cards, ui.button("要求代理并保持暂停", false, v -> requireProxy(null)), 8);
         }
@@ -231,17 +263,25 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         } catch (RuntimeException | LinkageError unavailable) {
             ui.notice("网页暂停；无法确认宿主清理");
         }
-        if (!route.saved()) ui.notice("代理要求保存未确认；仍暂停网页，下次启动不会自动直连");
+        lastEntryFeedback = route.saved() ? "网页已暂停。代理不可用；如需浏览，请先确认普通连接。" :
+                "暂停选择保存未确认，仍保持暂停；下次启动不会自动直连。";
+        if (!route.saved()) ui.notice(lastEntryFeedback);
         if (life.visible() && life.visit() == null) renderHall();
     }
 
     private void chooseDirect() {
-        if (route == null || !life.maySelect() || modal != null || !hasWindowFocus()) return;
+        GeckoEntryState.Choice check = GeckoEntryState.host(life != null && life.maySelect(),
+                modal == null, hasWindowFocus(), route != null, route != null && route.directAllowed());
+        if (check == GeckoEntryState.Choice.ENTER) {
+            entryFeedback("普通连接已确认，现在可以点击进入。");
+            refreshRoutePresentation();return;
+        }
+        if (check != GeckoEntryState.Choice.CONFIRM) { entryFeedback(check.message);return; }
         final GeckoRouteGate.Confirmation choice = route.promptDirect();
-        if (choice == null) return;
+        if (choice == null) { entryFeedback("新的连接确认尚不可用，请稍后重新检查。");return; }
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("确认普通网页连接（无代理）？")
-                .setMessage("应用内代理尚不可用。确认会取消任何当前或未确认保存的代理要求，仅允许本次进程的普通网页连接。不会更改其他软件、系统网络或证书。")
-                .setPositiveButton("取消代理要求，允许普通浏览", null).setNegativeButton("继续暂停", null).create();
+                .setMessage("应用内代理尚不可用。确认会取消任何当前或未确认保存的代理要求，仅允许本次进程的普通网页连接。确认后仍需你手动点击进入空间和网址。不会更改其他软件、系统网络或证书。")
+                .setPositiveButton("允许普通浏览", null).setNegativeButton("继续暂停", null).create();
         showModal(dialog, null);
         Button yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         yes.setFilterTouchesWhenObscured(true);
@@ -249,22 +289,36 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             if (modal != dialog || !dialog.isShowing() || !life.maySelect() || isFinishing()) return;
             boolean allowed = route.confirmDirect(choice);
             closeModal();
-            if (!allowed) ui.notice("选择保存失败，网页仍暂停");
-            renderHall();
+            entryFeedback(allowed ? "普通连接已确认，请点击原空间的进入按钮。" :
+                    "连接选择未能安全保存，网页仍暂停。");
+            refreshRoutePresentation();
         });
     }
 
     private void openSpace(Spaces.Entry entry) {
-        if (!life.maySelect() || modal != null || !hasWindowFocus() || route == null) return;
-        GeckoRouteGate.Permit chosenPermit = route.permit();
-        if (!route.allows(chosenPermit)) return;
+        GeckoRouteGate.Permit chosenPermit = route == null ? null : route.permit();
+        GeckoEntryState.Choice choice = GeckoEntryState.host(life != null && life.maySelect() &&
+                        exportPlan.current()==null, modal == null, hasWindowFocus(), route != null,
+                route != null && route.allows(chosenPermit));
+        if (choice == GeckoEntryState.Choice.CONFIRM) {
+            entryFeedback(choice.message);
+            chooseDirect(); // the same explicit dialog; never auto-enter after confirmation
+            return;
+        }
+        if (choice != GeckoEntryState.Choice.ENTER || entry == null) {
+            entryFeedback(choice == GeckoEntryState.Choice.ENTER ? GeckoEntryState.Choice.STALE.message : choice.message);
+            return;
+        }
+        if (!route.allows(chosenPermit)) { entryFeedback(GeckoEntryState.Choice.CONFIRM.message);return; }
+        startupStage = GeckoEntryState.Startup.HOST;
+        lastEntryFeedback = null;
         closeLobby();
         routePermit = chosenPermit;
         final GeckoHostLifecycle.Visit visit;
         try { visit = life.enter(entry); }
         catch (IOException | RuntimeException unavailable) {
             routePermit = null;
-            ui.notice("未能确认当前空间");
+            entryFeedback("未能确认空间登记或租约。原资料保留，请重新检查后再进入。");
             renderHall();
             return;
         }
@@ -280,11 +334,13 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             engine.setSaveEnabled(false);
             engine.setSaveFromParentEnabled(false);
             viewport.addView(engine, new FrameLayout.LayoutParams(-1, -1));
+            startupStage = GeckoEntryState.Startup.READY;
             GeckoBrowserState.Snapshot snapshot = chosen.snapshot();
             if (snapshot != null) onState(snapshot);
         } catch (IOException | RuntimeException | LinkageError unavailable) {
+            lastEntryFeedback = startupStage.failed();
             endVisit(openingClosed, false, true);
-            ui.notice("引擎未能安全打开，本进程已停止继续");
+            ui.notice(lastEntryFeedback);
         } finally {
             opening = false;
             openingClosed = false;
@@ -372,7 +428,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         reported.setSingleLine(true);
         reported.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         ui.add(root, reported, 2);
-        status = ui.text("等待手动输入", 12, ui.muted, false);
+        status = ui.text("正在准备浏览器视图；请稍候。", 12, ui.muted, false);
         ui.add(root, status, 0);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
@@ -407,6 +463,12 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         if (action == 2) return backend.reload();
         backend.stop();
         return true;
+    }
+
+    @Override public void onStartupStage(GeckoEntryState.Startup stage) {
+        if (!opening || stage == null) return;
+        startupStage = stage;
+        if (status != null) status.setText("正在准备："+stage.label+"…");
     }
 
     @Override public void onState(GeckoBrowserState.Snapshot snapshot) {

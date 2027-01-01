@@ -21,7 +21,7 @@ verify('EXPERIMENTAL_APP_ID.equals(getPackageName())' in host and 'EXPERIMENTAL_
 verify(all('Gecko' not in elem.attrib.get(ns+'name','') for elem in web.iter()), 'no Gecko entry in WebView manifest')
 verify(a.find('activity').attrib.get(ns+'name') == 'app.omnipaws.browser.GeckoHostActivity' and a.attrib.get(ns+'allowBackup') == 'false', 'separate host manifest')
 verify('new GeckoLobby(ui, spaces, cards,' in host and 'this::openSpace' in host and 'modal == null,' in host, 'host passes exact registry and explicit selection')
-verify('if (!route.allows(chosenPermit)) return;' in host, 'existing ordinary connection gate')
+verify('if (!route.allows(chosenPermit)) { entryFeedback(GeckoEntryState.Choice.CONFIRM.message);return; }' in host, 'existing ordinary connection gate')
 open_space = region('private void openSpace(', 'private void renderBrowser(')
 verify(open_space.index('closeLobby();') < open_space.index('life.enter(entry)'), 'invalidate before activation')
 end_visit = host[host.index('private void endVisit('):]

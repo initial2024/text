@@ -61,6 +61,10 @@ final class GeckoLobby {
         ledger.resume();
         refresh();
     }
+    // A successful explicit route choice changes only presentation. Preserve search and open groups.
+    void connectionChanged() {
+        if (loaded && gate.canAct()) renderGroups();
+    }
     private boolean action() { return gate.canAct() && ui.a.hasWindowFocus(); }
     private boolean rowAction(Object presentation) {
         return action() && loaded && gate.ownsRows(presentation);
@@ -141,11 +145,14 @@ final class GeckoLobby {
         ui.add(card, ui.text("账号 " + row.entry.slot + " · " + row.entry.name +
                 (row.hasRecordedBalance(now) ? " · 手动登记有余量" : ""), 16, ui.ink, true), 0);
         LinearLayout actions = ui.box(true, 0);
-        Button open = ui.button("进入", true, v -> {
-            if (rowAction(presentation) && mayBrowse.getAsBoolean()) enter.accept(row.entry);
+        Button open = ui.button(GeckoEntryState.button(mayBrowse.getAsBoolean()), true, v -> {
+            GeckoEntryState.Choice choice = GeckoEntryState.row(loaded && gate.ownsRows(presentation),
+                    ui.a.hasWindowFocus(), mayBrowse.getAsBoolean());
+            if (choice == GeckoEntryState.Choice.ENTER || choice == GeckoEntryState.Choice.CONFIRM)
+                enter.accept(row.entry); // host still checks the actual route permit
+            else ui.notice(choice.message);
         });
-        open.setEnabled(mayBrowse.getAsBoolean());
-        open.setContentDescription("手动进入" + row.label());
+        open.setContentDescription(GeckoEntryState.button(mayBrowse.getAsBoolean()) + row.label());
         ui.share(actions, open, 0);
         ui.share(actions, ui.button("管理…", false, v -> { if (rowAction(presentation)) manage(row); }), 7);
         ui.add(card, actions, 6); ui.add(group, card, 8);
