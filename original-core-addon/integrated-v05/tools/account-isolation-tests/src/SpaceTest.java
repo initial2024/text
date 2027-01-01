@@ -46,6 +46,44 @@ public class SpaceTest {
  Context extra=new Context(); create(extra,"glm");extra.p.data.clear();
  refuse(()->create(extra,"glm"),"orphaned_slot_missing_preserve_data");
  ok(extra.p.data.isEmpty());
+ Context selectedGuard=new Context();
+ ok(selectedForOpen(selectedGuard,"claude")==0&&selectedGuard.p.data.isEmpty());
+ String left=contextId(selectedGuard,"claude",0),right=contextId(selectedGuard,"claude",1);
+ select(selectedGuard,"claude",1);
+ ok(selectedForOpen(selectedGuard,"claude")==1);
+ ok(selectedForDisplay(selectedGuard,"claude")==1);
+ for(Object invalid:new Object[]{-1,2,Integer.MAX_VALUE,"1",1L}){
+  selectedGuard.p.data.put("claude.selected",invalid);
+  Map<String,Object> prior=new HashMap<>(selectedGuard.p.data);
+  refuse(()->selectedForOpen(selectedGuard,"claude"),"saved_selection_invalid");
+  ok(selectedForDisplay(selectedGuard,"claude")==-1);
+  ok(prior.equals(selectedGuard.p.data));
+  ok(left.equals(savedContextId(selectedGuard,"claude",0))&&right.equals(savedContextId(selectedGuard,"claude",1)));
+ }
+ selectedGuard.p.data.remove("claude.selected");
+ Map<String,Object> selectionMissing=new HashMap<>(selectedGuard.p.data);
+ refuse(()->selectedForOpen(selectedGuard,"claude"),"saved_selection_missing");
+ ok(selectedForDisplay(selectedGuard,"claude")==-1);
+ ok(selectionMissing.equals(selectedGuard.p.data)&&selectedForOpen(selectedGuard,"glm")==0);
+ for(Object invalid:new Object[]{-1,0,13,Integer.MAX_VALUE,"2",2L}){
+  selectedGuard.p.data.put("claude.count",invalid);
+  Map<String,Object> prior=new HashMap<>(selectedGuard.p.data);
+  refuse(()->selectedForOpen(selectedGuard,"claude"),"invalid_slot_count");
+  ok(prior.equals(selectedGuard.p.data));
+ }
+ Context historyOnly=new Context();
+ contextId(historyOnly,"claude",0);historyOnly.p.data.clear();
+ refuse(()->selectedForOpen(historyOnly,"claude"),"saved_selection_missing");
+ ok(historyOnly.p.data.isEmpty());
+ Context guardOnly=new Context();
+ guardOnly.p.data.put("owner.v2.claude.0",AccountBrowserSlots.newContextId());
+ Map<String,Object> guardBefore=new HashMap<>(guardOnly.p.data);
+ refuse(()->selectedForOpen(guardOnly,"claude"),"saved_selection_missing");
+ ok(guardBefore.equals(guardOnly.p.data));
+ Context countOnly=new Context();
+ countOnly.p.data.put("claude.count",3);
+ refuse(()->selectedForOpen(countOnly,"claude"),"saved_selection_missing");
+ ok(countOnly.p.data.size()==1);
  Context a=new Context();
  ok(allUsesToday(a,"glm",42).length==2&&allUsesLastHour(a,"glm",42).length==2&&a.p.data.isEmpty());
  refuse(()->recordUserFinishedTurn(a,"glm",0,42),"unopened_slot");
@@ -117,6 +155,15 @@ public class SpaceTest {
   AccountMetadataStore.setAccountInfo(d,"glm",i,"demo","memo","tag");
   AccountMetadataStore.setQuotaMark(d,"glm",i,"mark",0,12345);
  }
+ AccountMetadataStore.setEmailNote(d,"glm",0,old,"a@example.invalid");
+ AccountMetadataStore.setEmailNote(d,"glm",1,neighbor,"b+tag@example.invalid");
+ ok(AccountMetadataStore.emailNote(d,"glm",0,old).equals("a@example.invalid"));
+ ok(AccountMetadataStore.emailNote(d,"glm",1,neighbor).equals("b+tag@example.invalid"));
+ refuse(()->AccountMetadataStore.setEmailNote(d,"glm",0,neighbor,"wrong@example.invalid"),"email_note_owner_changed");
+ refuse(()->AccountMetadataStore.emailNote(d,"glm",0,neighbor),"email_note_owner_changed");
+ try{AccountMetadataStore.setEmailNote(d,"glm",0,old,"invalid");throw new AssertionError();}
+ catch(IllegalArgumentException rejected){ok("invalid_email_note".equals(rejected.getMessage()));}
+ ok(AccountMetadataStore.emailNote(d,"glm",0,old).equals("a@example.invalid"));
  seed(old);seed(neighbor);
  ok(GeckoBrowserDownloads.finishedFile(d,old,"sample")!=null);
  ok(GeckoBrowserDownloads.finishedFile(d,old,"../sample")==null);
@@ -148,6 +195,15 @@ public class SpaceTest {
  String next=savedContextId(d,"glm",0);
  ok(!next.equals(old));
  ok(!owns(d,"glm",0,old)&&owns(d,"glm",0,next)&&owns(d,"glm",1,neighbor));
+ refuse(()->AccountMetadataStore.emailNote(d,"glm",0,old),"email_note_owner_changed");
+ refuse(()->AccountMetadataStore.setEmailNote(d,"glm",0,old,"stale@example.invalid"),"email_note_owner_changed");
+ ok(AccountMetadataStore.emailNote(d,"glm",0,next).isEmpty());
+ ok(AccountMetadataStore.emailNote(d,"glm",1,neighbor).equals("b+tag@example.invalid"));
+ AccountMetadataStore.setEmailNote(d,"glm",0,next,"new@example.invalid");
+ ok(AccountMetadataStore.emailNote(d,"glm",0,next).equals("new@example.invalid"));
+ AccountMetadataStore.setEmailNote(d,"glm",0,next,"");
+ ok(AccountMetadataStore.emailNote(d,"glm",0,next).isEmpty());
+ AccountMetadataStore.setEmailNote(d,"glm",0,next,"new@example.invalid");
  try{AccountStorageCleaner.clearWholeContext(d,"glm",0,old,true);throw new AssertionError();}
  catch(IllegalStateException fail){ok(metadata(d,0)&&next.equals(savedContextId(d,"glm",0)));}
  AccountStorageCleaner.clearWholeContext(d,"glm",0,next,true);
@@ -156,6 +212,8 @@ public class SpaceTest {
  ok(metadata(d,1)&&!trackingProtection(d,"glm",1)&&strictNavigation(d,"glm",1)&&lowMemoryOnFold(d,"glm",1));
  ok(neighbor.equals(savedContextId(d,"glm",1))&&present(neighbor));
  ok(!next.equals(savedContextId(d,"glm",0))&&recoverable(d,"glm",0)==null);
+ ok(AccountMetadataStore.emailNote(d,"glm",0,savedContextId(d,"glm",0)).isEmpty());
+ ok(AccountMetadataStore.emailNote(d,"glm",1,neighbor).equals("b+tag@example.invalid"));
  }
  static boolean metadata(Context c,int i){
   return AccountMetadataStore.name(c,"glm",i).equals("demo")&&AccountMetadataStore.note(c,"glm",i).equals("memo")&&

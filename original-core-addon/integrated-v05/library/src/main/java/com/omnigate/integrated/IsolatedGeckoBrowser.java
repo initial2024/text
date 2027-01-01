@@ -165,7 +165,7 @@ final class IsolatedGeckoBrowser {
                 final int providerIndex=p;
                 final String provider=AccountBrowserSlots.PROVIDERS[p];
                 int count=AccountBrowserStore.count(host,provider);
-                int selected=AccountBrowserStore.selected(host,provider);
+                int selected=AccountBrowserStore.selectedForDisplay(host,provider);
                 Button heading=new Button(host);
                 heading.setAllCaps(false);
                 heading.setTextSize(14);heading.setTextColor(0xFF87E6EF);
@@ -291,7 +291,14 @@ final class IsolatedGeckoBrowser {
         }
     }
     static void show(Activity host,String provider){
-        show(host,provider,AccountBrowserStore.selected(host,provider));
+        final int slot;
+        try{slot=AccountBrowserStore.selectedForOpen(host,provider);}
+        catch(RuntimeException invalid){
+            android.widget.Toast.makeText(host,"上次账号选择无法确认，请手动选择账号空间",
+                android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        show(host,provider,slot);
     }
     static void show(Activity host,String provider,int slot){
         if(!AccountBrowserSlots.supported(provider))

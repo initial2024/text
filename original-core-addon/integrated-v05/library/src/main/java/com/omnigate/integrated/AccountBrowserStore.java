@@ -281,6 +281,35 @@ final class AccountBrowserStore {
         int index=prefs(c).getInt(provider+".selected",0);
         return index>=0&&index<count(c,provider)?index:0;
     }
+    /** Convenience open: never substitute slot 0 for a damaged or lost owner selection. */
+    static synchronized int selectedForOpen(Context c,String provider){
+        final int n;
+        try{n=count(c,provider);}
+        catch(ClassCastException invalid){throw new IllegalStateException("invalid_slot_count",invalid);}
+        SharedPreferences p=prefs(c);
+        String key=provider+".selected";
+        if(!p.contains(key)){
+            // The original first-run default applies only before any registry history.
+            SharedPreferences used=history(c);
+            for(int i=0;i<AccountBrowserSlots.MAX_SLOTS;i++){
+                String owner=provider+"."+i;
+                if(p.contains(owner)||p.contains(GUARD+owner)||used.contains(owner))
+                    throw new IllegalStateException("saved_selection_missing");
+            }
+            if(n>2)throw new IllegalStateException("saved_selection_missing");
+            return 0;
+        }
+        final int index;
+        try{index=p.getInt(key,-1);}
+        catch(ClassCastException invalid){throw new IllegalStateException("saved_selection_invalid",invalid);}
+        if(index<0||index>=n)throw new IllegalStateException("saved_selection_invalid");
+        return index;
+    }
+    /** A corrupt or missing historical selection must not be shown as another account. */
+    static synchronized int selectedForDisplay(Context c,String provider){
+        try{return selectedForOpen(c,provider);}
+        catch(RuntimeException unavailable){return -1;}
+    }
     static synchronized void select(Context c,String provider,int index){
         contextId(c,provider,index);
         if(!prefs(c).edit().putInt(provider+".selected",index)

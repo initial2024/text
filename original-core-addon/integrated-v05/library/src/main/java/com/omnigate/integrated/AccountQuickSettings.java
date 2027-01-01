@@ -60,7 +60,8 @@ final class AccountQuickSettings {
                 "当前账号 · 本地时钟（仅应用内显示）及网页时区检测",
                 "浏览器扩展（时区 / 共享代理）",
                 "当前账号 · 独立密码管理中心",
-                 "重置此空间全部网页权限（不清登录）"
+                 "重置此空间全部网页权限（不清登录）",
+                "登录邮箱备注（手动录入 / 复制）"
             },(d,which)->{
                 try{
                     if(!java.util.Objects.equals(owner,AccountBrowserStore.savedContextId(a,provider,slot))){
@@ -98,7 +99,80 @@ final class AccountQuickSettings {
                 if(which==12)AccountTimeZoneUi.show(a,provider,slot);
                 if(which==13)GeckoTimezoneAddonUi.showCatalog(a);
                 if(which==14)LocalPasswordCenter.launch(a,provider,slot);
+                if(which==16)emailNote(a,provider,slot,owner);
             }).setNegativeButton("取消",null).show();
+    }
+    private static boolean emailDialogCurrent(Activity a,AlertDialog dialog,
+            String provider,int slot,String owner){
+        return !a.isFinishing()&&!a.isDestroyed()&&dialog.isShowing()&&
+            dialog.getWindow()!=null&&dialog.getWindow().getDecorView().hasWindowFocus()&&
+            AccountBrowserStore.owns(a,provider,slot,owner);
+    }
+    private static void emailNote(Activity a,String provider,int slot,String owner){
+        if(!AccountBrowserStore.owns(a,provider,slot,owner)){
+            feedback(a,"请先打开已登记的账号空间，再添加邮箱备注");return;
+        }
+        LinearLayout content=form(a);
+        AccountInput input=new AccountInput(a,
+            ()->!a.isFinishing()&&!a.isDestroyed()&&AccountBrowserStore.owns(a,provider,slot,owner));
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|
+            android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS|
+            android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setHint("手动邮箱备注（留空清除）");
+        content.addView(input,new LinearLayout.LayoutParams(-1,-2));
+        TextView hint=new TextView(a);
+        hint.setText("仅本机普通私有备注，非加密密码库。不要填写密码；不会识别网站登录，复制后其他应用可能读取系统剪贴板。");
+        content.addView(hint);
+        AlertDialog dialog=new AlertDialog.Builder(a)
+            .setTitle("登录邮箱备注 · "+provider+" / "+(slot+1))
+            .setView(content).setNegativeButton("取消",null)
+            .setNeutralButton("复制已保存邮箱",null).setPositiveButton("保存",null).create();
+        if(dialog.getWindow()!=null)
+            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(ignored->input.discard());
+        dialog.setOnShowListener(ignored->{
+            if(dialog.getWindow()!=null)
+                dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            try{
+                synchronized(AccountBrowserStore.class){
+                    if(!AccountBrowserStore.owns(a,provider,slot,owner)){
+                        dialog.dismiss();feedback(a,"空间已变化");return;
+                    }
+                    input.setText(AccountMetadataStore.emailNote(a,provider,slot,owner));
+                }
+            }catch(RuntimeException invalid){
+                dialog.dismiss();feedback(a,"无法读取此空间的邮箱备注");return;
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                if(!emailDialogCurrent(a,dialog,provider,slot,owner)){
+                    dialog.dismiss();feedback(a,"空间已变化，未保存");return;
+                }
+                try{
+                    AccountMetadataStore.setEmailNote(a,provider,slot,owner,input.getText().toString());
+                    dialog.dismiss();feedback(a,"邮箱备注已保存");
+                }catch(IllegalArgumentException invalid){input.setError("请输入邮箱地址，或留空清除");}
+                catch(RuntimeException failure){dialog.dismiss();feedback(a,"无法保存此空间的邮箱备注");}
+            });
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+                if(!emailDialogCurrent(a,dialog,provider,slot,owner)){
+                    dialog.dismiss();feedback(a,"空间已变化，未复制");return;
+                }
+                try{
+                    synchronized(AccountBrowserStore.class){
+                        if(!emailDialogCurrent(a,dialog,provider,slot,owner))return;
+                        String value=AccountMetadataStore.emailNote(a,provider,slot,owner);
+                        if(value.isEmpty()){feedback(a,"当前空间没有已保存邮箱");return;}
+                        android.content.ClipboardManager clipboard=(android.content.ClipboardManager)
+                            a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                        if(clipboard==null)throw new IllegalStateException("clipboard_unavailable");
+                        clipboard.setPrimaryClip(AccountInput.sensitiveClip("邮箱备注",value));
+                    }
+                    feedback(a,"已复制邮箱备注");
+                }catch(RuntimeException failure){feedback(a,"无法复制此空间的邮箱备注");}
+            });
+        });
+        dialog.show();
     }
     private static void toggleFoldMemory(Activity a,String provider,int slot,String owner){
         if(owner==null){feedback(a,"请先打开该空间再更改隐私设置");return;}

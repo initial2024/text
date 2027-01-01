@@ -42,7 +42,7 @@ final class AccountMetadataStore {
     static void resetSlot(Context c,String provider,int slot){
         String k=key(c,provider,slot);
         if(!store(c).edit().remove(k+".name").remove(k+".note")
-            .remove(k+".account_tags").remove(k+".until").remove(k+".quota_label").commit())
+            .remove(k+".account_tags").remove(k+".until").remove(k+".quota_label").remove(k+".email_note").commit())
             throw new IllegalStateException("metadata_reset_failed");
     }
     static String name(Context c,String provider,int slot){
@@ -57,6 +57,44 @@ final class AccountMetadataStore {
         String n=sanitize(name,28),m=sanitize(note,140);
         if(!store(c).edit().putString(k+".name",n).putString(k+".note",m).commit())
             throw new IllegalStateException("metadata_save_failed");
+    }
+    static String emailNote(Context c,String provider,int slot,String owner){
+        synchronized(AccountBrowserStore.class){
+            if(!AccountBrowserStore.owns(c,provider,slot,owner))
+                throw new IllegalStateException("email_note_owner_changed");
+            String record=store(c).getString(key(c,provider,slot)+".email_note","");
+            if(record.isEmpty())return "";
+            int split=record.indexOf('\n');
+            if(split<1)throw new IllegalStateException("email_note_record_invalid");
+            return owner.equals(record.substring(0,split))?
+                validateEmailNote(record.substring(split+1)):"";
+        }
+    }
+    static void setEmailNote(Context c,String provider,int slot,String owner,String raw){
+        synchronized(AccountBrowserStore.class){
+            if(!AccountBrowserStore.owns(c,provider,slot,owner))
+                throw new IllegalStateException("email_note_owner_changed");
+            String value=validateEmailNote(raw);
+            String field=key(c,provider,slot)+".email_note";
+            SharedPreferences.Editor edit=store(c).edit();
+            if(value.isEmpty())edit.remove(field);
+            else edit.putString(field,owner+"\n"+value);
+            if(!edit.commit())throw new IllegalStateException("email_note_save_failed");
+        }
+    }
+    private static String validateEmailNote(String raw){
+        String s=raw==null?"":raw.trim();
+        if(s.isEmpty())return "";
+        int at=s.indexOf('@');
+        if(s.length()>254||at<1||at!=s.lastIndexOf('@')||at==s.length()-1)
+            throw new IllegalArgumentException("invalid_email_note");
+        for(int i=0;i<s.length();i++){
+            char ch=s.charAt(i);
+            if(Character.isISOControl(ch)||Character.isWhitespace(ch)||Character.isSpaceChar(ch)||
+                    Character.getType(ch)==Character.FORMAT)
+                throw new IllegalArgumentException("invalid_email_note");
+        }
+        return s;
     }
     /** Account tags persist independently of any quota/cooldown. Up to four tags. */
     static String accountTags(Context c,String provider,int slot){

@@ -16,8 +16,8 @@ SHARED = (ROOT / "shared.txt").read_text(encoding="utf-8").split()
 PINS = {
     "CompatBootstrapProvider": "3cf333378f446a3db78865d9714364e3791f689a59f6c6fe6526c5a7d1ac57c7",
     "CompatSettingsActivity": "b682edf79599d6aaff3b7b05b87c505b88510d1e8ab231e73625627f8bbd0561",
-    "IsolatedGeckoBrowser": "7233e7f353c61ecbd55e0c8a94433d1aca60ecaaaca4d71001bcd5545ad3839f",
-    "OmniGateHomeActivity": "e18d3fb067948d7749ac8ef371cb4da7ca871890a732c9ef11494f9d89793408",
+    "IsolatedGeckoBrowser": "90e36c2f3a866b2745e542eb2b7363df8d21c13e27a659d4dcb1c24bf3225a1a",
+    "OmniGateHomeActivity": "01c73538cd83d4833f194798839d3e8aaf3340e7dba02227c4d8cab25ff4c23f",
 }
 
 

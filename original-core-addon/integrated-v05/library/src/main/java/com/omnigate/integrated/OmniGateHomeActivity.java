@@ -131,8 +131,6 @@ public final class OmniGateHomeActivity extends Activity {
 
         LinearLayout browser=card(page);
         browser.setBackground(gradient(0xFFFFFFFF,0xFFF0E7FF,24));
-        add(browser,txt("今天想去哪里？",22,INK,true),4);
-        add(browser,txt("选择你的账号空间，或开启一次临时访客。",13,MUTED,false),12);
         button(browser,"打开网页 · 账号 / 访客",true,
             ()->IsolatedGeckoBrowser.showPicker(this));
         pair(browser,"账号管理",()->AccountManagerUi.show(this),
@@ -141,6 +139,21 @@ public final class OmniGateHomeActivity extends Activity {
             "更多设置",()->startActivity(new Intent(this,CompatSettingsActivity.class)));
         pair(browser,"🦊 代理快捷设置",()->GeckoTimezoneAddonUi.quickFox(this,false),
             "独立密码管理中心",()->LocalPasswordCenter.launch(this,null,-1));
+        // Keep optional prose below every ordinary browser action. Existing
+        // safety/connection states and all action-specific confirmations stay visible.
+        Button browserHelp=button(browser,"浏览使用说明 ▸",false,()->{});
+        LinearLayout browserHelpBody=new LinearLayout(this);
+        browserHelpBody.setOrientation(LinearLayout.VERTICAL);
+        browserHelpBody.setVisibility(View.GONE);
+        browser.addView(browserHelpBody);
+        add(browserHelpBody,txt("今天想去哪里？",22,INK,true),4);
+        add(browserHelpBody,txt("选择你的账号空间，或开启一次临时访客。",13,MUTED,false),12);
+        browserHelp.setOnClickListener(v->{
+            boolean expand=browserHelpBody.getVisibility()!=View.VISIBLE;
+            browserHelpBody.setVisibility(expand?View.VISIBLE:View.GONE);
+            browserHelp.setText(OmniGateAppLanguage.tr(this,
+                expand?"浏览使用说明 ▾":"浏览使用说明 ▸"));
+        });
         LinearLayout mode=card(page);
         add(mode,txt("运行模式",15,INK,true),4);
         modeStatus=txt("",13,MUTED,false);
@@ -313,9 +326,11 @@ public final class OmniGateHomeActivity extends Activity {
         if(accountStatus!=null){
             String last=AccountBrowserStore.lastSelectedProvider(this);
             String label="未打开独立账号";
-            if(!last.isEmpty())
+            if(!last.isEmpty()){
+                int selected=AccountBrowserStore.selectedForDisplay(this,last);
                 label=last.toUpperCase(java.util.Locale.ROOT)+
-                    " · 独立账号 "+(AccountBrowserStore.selected(this,last)+1);
+                    (selected<0?" · 上次账号未确认":" · 独立账号 "+(selected+1));
+            }
             accountStatus.setText("独立账号："+label+
                 "\n主执行模型："+OriginalCoreBridge.activeProviderModel()+
                 "\n正在核验执行绑定…");
