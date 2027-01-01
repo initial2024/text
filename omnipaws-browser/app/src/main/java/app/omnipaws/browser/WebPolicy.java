@@ -56,7 +56,9 @@ final class WebPolicy {
     static long copy(InputStream in, OutputStream out, long expected, BooleanSupplier current)
             throws IOException {
         if (expected > MAX_BYTES || expected < -1) throw new IOException("invalid length");
-        byte[] buf = new byte[32768];
+        // Preserve bounded streaming and the final EOF/ownership check even for an empty file.
+        int capacity = expected < 0 ? 32768 : (int)Math.max(1L, Math.min(32768L, expected));
+        byte[] buf = new byte[capacity];
         long total = 0;
         while (current.getAsBoolean()) {
             int n = in.read(buf);

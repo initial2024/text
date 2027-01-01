@@ -67,10 +67,11 @@ public final class FileChecks {
         check(new PageGate(65000).localCode(0) == 0);
 
         File root = Files.createDirectory(Paths.get(args[0])).toFile();
+        File cache = Files.createDirectory(root.toPath().resolve("cache")).toFile();
         Spaces registry = new Spaces(root);
         Spaces.Entry a = registry.create("A"), b = registry.create("B");
         Spaces.Lease owner = registry.activate(a);
-        DownloadStore originalStore = new DownloadStore(root, registry, owner);
+        DownloadStore originalStore = new DownloadStore(root, () -> cache, registry, owner);
         check(originalStore.list().isEmpty());
         originalStore.save(new ByteArrayInputStream(PNG), PNG.length, () -> true, gate);
         DownloadStore.Item item = originalStore.list().get(0);
@@ -109,7 +110,7 @@ public final class FileChecks {
             Spaces.Lease foreign = new Spaces(root).activate(b, owner);
             go.countDown();
             check(interrupted.get(5, TimeUnit.SECONDS));
-            DownloadStore other = new DownloadStore(root, registry, foreign);
+            DownloadStore other = new DownloadStore(root, () -> cache, registry, foreign);
             check(other.list().isEmpty());
             deny(originalStore::list);
             deny(() -> originalStore.export(item, bytes, () -> true));
@@ -120,7 +121,7 @@ public final class FileChecks {
 
             Spaces reopened = new Spaces(root);
             Spaces.Lease newOwner = reopened.activate(a, foreign);
-            DownloadStore reopenedStore = new DownloadStore(root, reopened, newOwner);
+            DownloadStore reopenedStore = new DownloadStore(root, () -> cache, reopened, newOwner);
             check(reopenedStore.list().size() == 1 && Files.exists(decoy));
             deny(originalStore::list);
             check(reopenedStore.list().get(0).title().equals(item.title()));

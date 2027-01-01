@@ -331,6 +331,7 @@ public abstract class BrowserActivity extends Activity {
         actions.add("下载空间");
         actions.add("跨应用快捷返回卡");
         actions.add("扩展兼容说明");
+        actions.add("本机资源占用");
         menu = new AlertDialog.Builder(this).setTitle("扩展与工具 · " + PlatformGroup.label(platform) + " · 账号 " + slot())
                 .setItems(actions.toArray(new String[0]), (dialog, which) -> {
                     if (menu != dialog || !locallyForeground() || !owner() || web == null) return;
@@ -363,6 +364,7 @@ public abstract class BrowserActivity extends Activity {
                         case 8: documents.library(); break;
                         case 9: openReturnCard(); break;
                         case 10: extensionInfo(); break;
+                        case 11: showResources(); break;
                         default: break;
                     }
                 }).show();
@@ -450,6 +452,29 @@ public abstract class BrowserActivity extends Activity {
             cancelSelection();
             ui.notice("无法取得选文，请手动输入");
         }
+    }
+
+    private void showResources() {
+        if (!noteAllowed() || web == null || mini.folded() || notes.busy()) return;
+        if (!ResourcePanel.begin()) { ui.notice("本进程仍在读取，请稍候再试"); return; }
+        try {
+            AlertDialog panel = new AlertDialog.Builder(this).setTitle("本机资源占用")
+                    .setMessage("正在读取一次本机数据…").setPositiveButton("关闭", null).create();
+            panel.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            menu = panel;
+            panel.setOnDismissListener(d -> { if (menu == d) menu = null; });
+            panel.show();
+            ResourcePanel.measure(this, panel);
+        } catch (RuntimeException unavailable) {
+            ResourcePanel.end();
+            closeTools();
+            ui.notice("无法读取本机资源占用");
+        }
+    }
+
+    boolean resourcePanelCurrent(AlertDialog panel) {
+        return menu == panel && panel.isShowing() && locallyForeground() && owner() &&
+                web != null && !mini.folded();
     }
 
     private void closeTools() {

@@ -5,6 +5,7 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.channels.FileLock;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.zip.CRC32;
 import java.util.regex.Pattern;
@@ -17,6 +18,10 @@ final class Spaces {
     private static final Object MONITOR = new Object();
     private final Path root, data, marker;
     private final Replace replace;
+    // Only accessed under MONITOR and the registry file lock. One last validated
+    // wire image (max 4096 bytes), never an open-ended cached authorization.
+    private byte[] checkedImage;
+    private Lease checkedActive;
     interface Replace { void move(Path from, Path to) throws IOException; }
 
     Spaces(File folder) {
@@ -230,7 +235,20 @@ final class Spaces {
     }
 
     Lease active(int slot) throws IOException {
-        return locked(s -> s.active != null && s.active.entry.slot == slot ? s.active : null);
+        return underLock(() -> {
+            // Never trust a timestamp, file length, old ticket, or process-local state alone.
+            // Read the live file at every probe, including both checks around each download read.
+            byte[] image = readImage();
+            if (image == null || !Arrays.equals(image, checkedImage)) {
+                checkedImage = null;
+                checkedActive = null;
+                if (image != null) {
+                    checkedActive = parse(image).active;
+                    checkedImage = image;
+                }
+            }
+            return checkedActive != null && checkedActive.entry.slot == slot ? checkedActive : null;
+        });
     }
 
     boolean current(Lease lease) {
@@ -378,23 +396,39 @@ final class Spaces {
     private interface Operation<T> { T run(State state) throws IOException; }
 
     private <T> T locked(Operation<T> action) throws IOException {
+        // Writers always parse into a fresh mutable State. No mutable State is cached.
+        return underLock(() -> action.run(parse(readImage())));
+    }
+
+    private interface DiskRead<T> { T get() throws IOException; }
+
+    private <T> T underLock(DiskRead<T> operation) throws IOException {
         synchronized (MONITOR) {
             if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException("no private directory");
             try (FileChannel channel = FileChannel.open(root.resolve("spaces.lock"),
                      StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
                  FileLock ignored = channel.lock()) {
-                return action.run(read());
+                return operation.get();
             }
         }
     }
 
-    private State read() throws IOException {
-        State state = new State();
-        if (Files.notExists(data, LinkOption.NOFOLLOW_LINKS) &&
-                Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) return state;
-        if (!Files.isRegularFile(data, LinkOption.NOFOLLOW_LINKS) || Files.size(data) > 4096)
-            throw new IOException("registry unavailable");
+    private byte[] readImage() throws IOException {
+        BasicFileAttributes info;
+        try { info = Files.readAttributes(data, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+        catch (NoSuchFileException missing) {
+            if (Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) return null;
+            throw new IOException("registry unavailable", missing);
+        }
+        if (!info.isRegularFile() || info.size() > 4096) throw new IOException("registry unavailable");
         byte[] bytes = Files.readAllBytes(data);
+        if (bytes.length > 4096) throw new IOException("registry unavailable");
+        return bytes;
+    }
+
+    private State parse(byte[] bytes) throws IOException {
+        State state = new State();
+        if (bytes == null) return state;
         if (bytes.length < 10) throw new IOException("truncated registry");
         CRC32 crc = new CRC32();
         crc.update(bytes, 0, bytes.length - 4);

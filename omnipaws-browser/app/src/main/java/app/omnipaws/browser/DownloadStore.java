@@ -6,10 +6,12 @@ import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** Only complete files in the current registered space are visible. No site-provided paths or URLs. */
 final class DownloadStore {
     private final Path root, dir;
+    private final Supplier<File> cacheFolder;
     private final Spaces registry;
     private final Spaces.Lease lease;
 
@@ -25,11 +27,12 @@ final class DownloadStore {
         String title() { return "OmniPaws-" + key.substring(0, 8) + ".bin"; }
     }
 
-    DownloadStore(File base, Spaces registry, Spaces.Lease lease) {
+    DownloadStore(File base, Supplier<File> cacheDirectory, Spaces registry, Spaces.Lease lease) {
         this.registry = registry;
         this.lease = lease;
         if (!lease.entry.id.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("invalid id");
         root = base.toPath();
+        cacheFolder = cacheDirectory;
         dir = root.resolve("downloads-" + lease.entry.id);
     }
 
@@ -65,21 +68,31 @@ final class DownloadStore {
 
     // local must never re-enter the registry. Only the atomic publish runs under both locks.
     void save(InputStream in, long expected, BooleanSupplier local, Object cancelLock) throws IOException {
+        if (expected < -1 || expected > WebPolicy.MAX_BYTES) throw new IOException("invalid length");
+        File folder = cacheFolder.get(); // Resolve private cache only for an explicit private save.
+        if (folder == null) throw new IOException("private cache unavailable");
+        Path cache = folder.toPath();
         registry.whileActive(lease, () -> {
             if (!local.getAsBoolean()) throw new IOException("cancelled");
-            ready(true);
+            ready(false); // validate an existing download folder; do not create one for a failed transfer
+            if (!Files.isDirectory(cache, LinkOption.NOFOLLOW_LINKS)) throw new IOException("private cache");
         });
-        Path tmp = Files.createTempFile(dir, "incoming-", ".part");
+        // Unpublished transfers are disposable. If the OS kills this process, their
+        // space is reclaimable cache, not permanent downloads. Never sweep old files.
+        Path tmp = Files.createTempFile(cache, "paws-incoming-", ".part");
         try {
+            final long copied;
             try (FileChannel out = FileChannel.open(tmp, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
-                WebPolicy.copy(in, Channels.newOutputStream(out), expected,
+                copied = WebPolicy.copy(in, Channels.newOutputStream(out), expected,
                         () -> local.getAsBoolean() && registry.current(lease));
                 out.force(true);
             }
             registry.whileActive(lease, () -> {
                 synchronized (cancelLock) {
-                    if (!local.getAsBoolean() || !ready(false) ||
+                    if (!local.getAsBoolean() || !Files.isDirectory(cache, LinkOption.NOFOLLOW_LINKS) ||
                             !Files.isRegularFile(tmp, LinkOption.NOFOLLOW_LINKS)) throw new IOException("cancelled");
+                    if (Files.size(tmp) != copied) throw new IOException("incomplete staging file");
+                    ready(true);
                     Path target = dir.resolve(UUID.randomUUID().toString().replace("-", "") + ".bin");
                     if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) throw new IOException("collision");
                     Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
@@ -87,7 +100,7 @@ final class DownloadStore {
             });
         } finally {
             // Never sweep a directory, remove old files, or follow a replaced directory link.
-            if (ready(false)) Files.deleteIfExists(tmp);
+            if (Files.isDirectory(cache, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(tmp);
         }
     }
 

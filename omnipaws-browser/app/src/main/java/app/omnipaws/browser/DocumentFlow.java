@@ -33,7 +33,7 @@ final class DocumentFlow {
         this.activity = activity;
         this.ui = ui;
         this.gate = gate;
-        store = new DownloadStore(activity.getNoBackupFilesDir(), registry, lease);
+        store = new DownloadStore(activity.getNoBackupFilesDir(), activity::getCacheDir, registry, lease);
         slot = lease.entry.slot;
     }
 
