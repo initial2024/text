@@ -2,9 +2,11 @@
 
 在正式安装 SDK37.2、Build Tools36.0.0、完整 JDK21、Gradle9.6 与已核验离线缓存的临时 AGP9.5.3 工程中，复制现有 WebView app 的全部 main 源码/清单/资源，不修改原项目及其 SDK35/AGP 配置。保持 minSdk28、targetSdk35、Java8、应用 ID 和资源不变。AGP9 默认内置 Kotlin 会自动增加 stdlib/annotations，已按 [Google 官方文档](https://developer.android.com/build/migrate-to-built-in-kotlin) 对纯 Java 模块关闭 Kotlin；编译和运行依赖仍均为零，不削弱依赖门禁。
 
-实际测试：892 JVM（含 92 项 WebView 翻译交付断言、346 项地址编辑与导出状态断言、51 项平台分组/名称/分类断言）、18 合成 DOM、3 registry 成本检查及基于正式 SDK API 公共表的 6 项源代码否定控制；AGP 12 个任务，包括实际清单处理、资源符号与 Java 编译、元数据和重复类检查；25 个应用 Java 源共 62 个 class。实际合并清单检查：8 个不同私有空间进程，仅大厅导出，7 个负向变更均拒绝。没有 APK/AAB/AAR。原固定构建环境仍有独立验收条件；不代表最终 APK、资源链接、D8、安装或真机登录已验证。
+原 v6 基线测试含 892 JVM（含 92 项 WebView 翻译交付断言、346 项地址编辑与导出状态断言、51 项平台分组/名称/分类断言）、18 合成 DOM、3 registry 成本检查及基于正式 SDK API 公共表的 6 项源代码否定控制；AGP 12 个任务，包括实际清单处理、资源符号与 Java 编译、元数据和重复类检查；25 个应用 Java 源共 62 个 class。实际合并清单检查：8 个不同私有空间进程，仅大厅导出，7 个负向变更均拒绝。没有 APK/AAB/AAR。原固定构建环境仍有独立验收条件；不代表最终 APK、资源链接、D8、安装或真机登录已验证。
 
-复现：使用 ENGINE_162.md 中正式安装的 SDK 和离线缓存，运行 `bash source-check/verify-webview-sdk37.sh`。此脚本不可替代原工程的发布门禁。
+本地候选新增手动登记与归档、文件、本地小窗及相应负向检查。源码入口将这三组测试和 13 个源码变异纳入复核，完整编译检查更新为 31 个应用 Java 文件、76 个 class。原 62 个 class 只对应 v6。真机 WebView、SAF、登录、布局和切换仍须单独验收。
+
+复现可使用 ENGINE_162.md 中正式安装的 SDK 和离线缓存，运行 `bash source-check/verify-webview-sdk37.sh`。此脚本不可替代原工程的发布门禁。
 
 ## 体积与内存决策依据
 

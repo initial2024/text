@@ -43,7 +43,19 @@ enum PlatformGroup {
         final Spaces.Entry entry;
         // null means damaged or unreadable category, not an unclassified space.
         final PlatformGroup group;
-        Display(Spaces.Entry entry, PlatformGroup group) { this.entry = entry; this.group = group; }
+        // Only timestamp pairs from locally recorded positive balances. Never retain notes or units here.
+        private final long[] positiveWindows;
+        Display(Spaces.Entry entry, PlatformGroup group) { this(entry, group, new long[0]); }
+        Display(Spaces.Entry entry, PlatformGroup group, long[] positive) {
+            this.entry = entry; this.group = group; positiveWindows = positive.clone();
+        }
+        boolean hasRecordedBalance(long now) {
+            for (int i = 0; i < positiveWindows.length; i += 2) {
+                long from = positiveWindows[i], until = positiveWindows[i + 1];
+                if (now >= from && (until == 0 || now < until)) return true;
+            }
+            return false;
+        }
         String label() { return PlatformGroup.label(group) + " · 账号 " + entry.slot + " · " + entry.name; }
     }
 

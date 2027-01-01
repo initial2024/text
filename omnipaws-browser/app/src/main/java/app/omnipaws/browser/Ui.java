@@ -77,7 +77,10 @@ final class Ui {
     }
 
     Button button(String title, boolean primary, View.OnClickListener action) {
-        Button b = new Button(a);
+        return style(new Button(a), title, primary, action);
+    }
+
+    private Button style(Button b, String title, boolean primary, View.OnClickListener action) {
         b.setAllCaps(false);
         b.setText(title);
         b.setTextSize(14);
@@ -93,7 +96,11 @@ final class Ui {
     }
 
     Button flat(String label, View.OnClickListener action) {
-        Button b = button(label, false, action);
+        return flat(new Button(a), label, action);
+    }
+
+    Button flat(Button b, String label, View.OnClickListener action) {
+        style(b, label, false, action);
         b.setMinWidth(dp(48));
         b.setMinimumWidth(dp(48));
         b.setPadding(dp(5), dp(4), dp(5), dp(4));

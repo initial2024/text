@@ -85,6 +85,7 @@ final class Spaces {
         return locked(s -> {
             Map<Entry, String> rows = new LinkedHashMap<>();
             for (Entry entry : s.entries) {
+                if (cardForList(entry, null).hidden) continue;
                 String group;
                 try { group = readCategory(entry); }
                 catch (IOException | RuntimeException unavailable) { group = null; }
@@ -125,6 +126,7 @@ final class Spaces {
         if (value == null) throw new IllegalArgumentException("invalid name");
         return locked(s -> {
             Entry current = requireEntry(s, entry);
+            if (readCard(current, null).hidden) throw new IOException("archived");
             if (!entry.name.equals(current.name)) throw new IOException("name changed");
             if (value.equals(current.name)) return current;
             for (Entry e : s.entries)
@@ -143,6 +145,7 @@ final class Spaces {
         if (!validCategory(group)) throw new IllegalArgumentException("invalid category");
         locked(s -> {
             Entry entry = requireEntry(s, requested);
+            if (readCard(entry, null).hidden) throw new IOException("archived");
             String current;
             try { current = readCategory(entry); }
             catch (IOException | RuntimeException damaged) { current = null; }
@@ -199,6 +202,7 @@ final class Spaces {
             if (previous != null && (s.active == null || !s.active.ticket.equals(previous.ticket) ||
                     !s.active.entry.same(previous.entry))) throw new IOException("expired selection");
             if (!entry.same(s.at(entry.slot))) throw new IOException("registration changed");
+            if (readCard(s.at(entry.slot), null).hidden) throw new IOException("archived");
             s.active = new Lease(s.at(entry.slot), fresh());
             commit(s);
             return s.active;
@@ -239,6 +243,114 @@ final class Spaces {
                 s.active = null;
                 commit(s);
             }
+            return null;
+        });
+    }
+
+    // The v1 slot table, suffixes and browser data are never renumbered or deleted.
+    // Compare-and-swap the entire side record under the same process/file lock as activation.
+    static final class Card {
+        final Entry entry;
+        final String group, revision;
+        final boolean hidden;
+        private final byte[] bytes;
+        private Card(Entry e, String g, String rev, boolean h, byte[] value) {
+            entry = e; group = g; revision = rev; hidden = h; bytes = value;
+        }
+        boolean damaged() { return revision == null; }
+        byte[] contents() throws IOException {
+            if (hidden) throw new IOException("restore first");
+            return bytes.clone();
+        }
+    }
+
+    List<Card> cards() throws IOException {
+        return locked(s -> {
+            List<Card> result = new ArrayList<>();
+            for (Entry e : s.entries) result.add(snapshot(e));
+            return Collections.unmodifiableList(result);
+        });
+    }
+
+    private Card snapshot(Entry e) throws IOException {
+        String group;
+        try { group = readCategory(e); }
+        catch (IOException | RuntimeException damaged) { group = null; }
+        return cardForList(e, group);
+    }
+
+    // List views can still show healthy peers. A damaged slot is neither activatable
+    // nor recoverable by editing: all writers and activations recheck under lock.
+    private Card cardForList(Entry e, String group) {
+        try { return readCard(e, group); }
+        catch (IOException | SecurityException invalid) { return new Card(e, group, null, true, new byte[0]); }
+    }
+
+    private Path cardPath(Entry e) { return root.resolve("card-v1-" + e.id); }
+
+    private Card readCard(Entry e, String group) throws IOException {
+        Path path = cardPath(e);
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS))
+            return new Card(e, group, "", false, new byte[0]);
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 16500)
+            throw new IOException("invalid card");
+        byte[] b = Files.readAllBytes(path);
+        if (b.length < 8) throw new IOException("short card");
+        CRC32 crc = new CRC32();
+        crc.update(b, 0, b.length-4);
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(b))) {
+            if (in.readInt() != 0x43415201 || in.readUnsignedByte() != e.slot || !e.id.equals(in.readUTF()))
+                throw new IOException("wrong card");
+            String rev = in.readUTF();
+            int hidden = in.readUnsignedByte(), size = in.readUnsignedShort();
+            if (!TOKEN.matcher(rev).matches() || hidden > 1 || size > 16384) throw new IOException("bad card");
+            byte[] value = new byte[size];
+            in.readFully(value);
+            if (in.readInt() != (int)crc.getValue() || in.read() != -1) throw new IOException("bad card checksum");
+            return new Card(e, group, rev, hidden != 0, value);
+        }
+    }
+
+    void archive(Card old, boolean hide) throws IOException {
+        if (hide == old.hidden) throw new IOException("invalid change");
+        change(old, hide, null);
+    }
+
+    void saveCard(Card old, byte[] value) throws IOException {
+        if (old.hidden || old.group == null || value == null || value.length == 0 || value.length > 16384)
+            throw new IOException("invalid edit");
+        change(old, false, value.clone());
+    }
+
+    private void change(Card old, boolean hidden, byte[] edit) throws IOException {
+        locked(s -> {
+            Card now = snapshot(requireEntry(s, old.entry));
+            if (now.damaged() || old.damaged() || !now.revision.equals(old.revision) || now.hidden != old.hidden ||
+                    !Objects.equals(now.group, old.group) || !now.entry.name.equals(old.entry.name))
+                throw new IOException("card changed");
+            if (edit == null && s.active != null && s.active.entry.same(now.entry))
+                throw new IOException("close the page first");
+            byte[] payload = edit == null ? now.bytes : edit;
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            DataOutputStream out = new DataOutputStream(buffer);
+            out.writeInt(0x43415201);
+            out.writeByte(now.entry.slot);
+            out.writeUTF(now.entry.id);
+            out.writeUTF(fresh());
+            out.writeBoolean(hidden);
+            out.writeShort(payload.length);
+            out.write(payload);
+            CRC32 crc = new CRC32();
+            crc.update(buffer.toByteArray());
+            out.writeInt((int)crc.getValue());
+            Path tmp = Files.createTempFile(root, "card-", ".new");
+            try {
+                try (FileOutputStream file = new FileOutputStream(tmp.toFile())) {
+                    buffer.writeTo(file);
+                    file.getFD().sync();
+                }
+                replace.move(tmp, cardPath(now.entry));
+            } finally { Files.deleteIfExists(tmp); }
             return null;
         });
     }

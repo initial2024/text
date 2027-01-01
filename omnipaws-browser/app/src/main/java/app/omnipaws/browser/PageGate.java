@@ -43,6 +43,12 @@ final class PageGate {
     }
     synchronized void release(Object ticket) { if (tool == ticket) tool = null; }
 
+    // A native-only export may start on the welcome screen. Consume the same non-reused code sequence.
+    synchronized int localCode(long stamp) {
+        if (closed || generation != stamp || waiting != 0 || tool != null || next == 65000) return 0;
+        return next++;
+    }
+
     synchronized int reserve(long stamp, String url) {
         if (!owns(stamp, url) || tool != null || waiting != 0 || next == 65000) return 0;
         waiting = next++;

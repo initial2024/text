@@ -63,6 +63,7 @@ public abstract class BrowserActivity extends Activity {
     private ScrollView welcome;
     private SharedPreferences prefs;
     private DocumentFlow documents;
+    private MiniWindow mini;
     private SitePanel sites;
     private ToolGuard tools;
     private VaultPanel vault;
@@ -86,7 +87,7 @@ public abstract class BrowserActivity extends Activity {
             gate = new PageGate(state == null ? 100 : state.getInt("sequence", 100));
             tools = new ToolGuard(gate);
             vault = new VaultPanel(this, ui, tools, app.registry(), lease);
-            documents = new DocumentFlow(this, ui, gate);
+            documents = new DocumentFlow(this, ui, gate, app.registry(), lease);
             sites = new SitePanel(this, ui, gate, app.registry(), lease);
             prefs = getSharedPreferences("network_" + lease.entry.id, MODE_PRIVATE);
             blocked = prefs.getBoolean("pause", false);
@@ -115,7 +116,7 @@ public abstract class BrowserActivity extends Activity {
                 !sites.busy() && !documents.busy() && !sites.sensitive();
     }
     boolean mayPrompt() {
-        return interactive() && !tools.busy() && !translation.busy() && !notes.busy() &&
+        return interactive() && (mini == null || !mini.folded()) && !tools.busy() && !translation.busy() && !notes.busy() &&
                 !sites.busy() && !documents.busy() && (menu == null || !menu.isShowing());
     }
     boolean toolsAvailable() {
@@ -236,6 +237,8 @@ public abstract class BrowserActivity extends Activity {
         start.addView(intro);
         content.addView(start, -1, -1);
         welcome = start;
+        mini = new MiniWindow(ui, content, web, () -> noteAllowed() && !notes.busy()
+                && gate.owns(gate.stamp(), page()) && !blocked);
         LinearLayout controls = ui.box(true, 0);
         ui.share(controls, ui.flat("后退", v -> back()), 0);
         ui.share(controls, ui.flat("前进", v -> {
@@ -249,7 +252,7 @@ public abstract class BrowserActivity extends Activity {
             if (interactive() && WebPolicy.origin(page()) != null) { discardAddress(); invalidatePage(); web.reload(); }
         }), 0);
         Button utility = ui.flat("工具", v -> more());
-        utility.setContentDescription("工具，含翻译、时区、密码、权限与网络");
+        utility.setContentDescription("工具，含翻译、时区、密码、权限、网络、小窗和下载空间");
         ui.share(controls, utility, 0);
         ui.add(root, controls, 0);
     }
@@ -322,11 +325,16 @@ public abstract class BrowserActivity extends Activity {
         java.util.ArrayList<String> actions = new java.util.ArrayList<>(java.util.Arrays.asList(
                 "翻译", "时区换算", "本站密码", "网站权限",
                 blocked ? "允许新请求" : "暂停新请求", "停止加载"));
-        if (platform != null && platform.home != null) actions.add("打开 " + platform.label + " 首页");
+        boolean shortcut = platform != null && platform.home != null;
+        if (shortcut) actions.add("打开 " + platform.label + " 首页");
+        actions.add("应用内小窗 / 还原");
+        actions.add("下载空间");
         menu = new AlertDialog.Builder(this).setTitle(PlatformGroup.label(platform) + " · 账号 " + slot())
                 .setItems(actions.toArray(new String[0]), (dialog, which) -> {
                     if (menu != dialog || !locallyForeground() || !owner() || web == null) return;
                     menu = null;
+                    if (!shortcut && which >= 6) which++;
+                    if (mini.folded() && which != 7) { ui.notice("请先展开小窗"); return; }
                     switch (which) {
                         case 0:
                             if (!tools.busy() && !documents.busy() && !sites.busy())
@@ -345,6 +353,12 @@ public abstract class BrowserActivity extends Activity {
                             if (progress.getProgress() > 0) { invalidatePage(); web.stopLoading(); progress.setProgress(0); }
                             break;
                         case 6: openPlatformHome(); break;
+                        case 7:
+                            if (!gate.owns(gate.stamp(), page()) || !noteAllowed() || blocked)
+                                ui.notice("请先打开网页并结束其他操作");
+                            else mini.toggle();
+                            break;
+                        case 8: documents.library(); break;
                         default: break;
                     }
                 }).show();
@@ -522,6 +536,7 @@ public abstract class BrowserActivity extends Activity {
     }
 
     private void invalidatePage() {
+        if (mini != null) mini.restore();
         gate.invalidate();
         addressState.unconfirmed();
         refreshAddress();
@@ -558,6 +573,7 @@ public abstract class BrowserActivity extends Activity {
         @Override public void doUpdateVisitedHistory(WebView v, String url, boolean reload) {
             if (ended || url == null || !url.equals(v.getUrl())) return;
             if (gate.history(url)) {
+                if (mini != null) mini.restore();
                 documents.cancel();
                 sites.cancel();
                 closeTools();
@@ -628,24 +644,27 @@ public abstract class BrowserActivity extends Activity {
         foreground = true;
         sites.resume();
         web.onResume();
+        if (documents != null) documents.resume();
     }
 
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
         this.top = top;
         if (!top) {
+            if (mini != null) mini.restore();
             closeTools();
             if (sites != null) sites.pause();
             if (documents != null) documents.pause();
             if (sites != null && sites.sensitive()) leave();
         } else if (foreground && sites != null) {
-            if (owner()) sites.resume();
+            if (owner()) { sites.resume(); if (documents != null) documents.resume(); }
             else leave();
         }
     }
 
     @Override protected void onPause() {
         foreground = false;
+        if (mini != null) mini.restore();
         closeTools();
         if (documents != null) documents.pause();
         if (sites != null) {

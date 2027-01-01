@@ -29,6 +29,8 @@ final class ClockPanel {
         from.setSelection(ids.indexOf(local.getId()));
         String saved = prefs.getString("target", "UTC");
         to.setSelection(ids.contains(saved) ? ids.indexOf(saved) : ids.indexOf("UTC"));
+        ui.add(body, ui.text("手机实际时区 · " + local.getId() + "  " +
+                java.time.ZonedDateTime.now(local).getOffset(), 14, ui.teal, true), 10);
         ui.add(body, ui.text("原时区", 14, ui.ink, true), 14);
         ui.add(body, from, 4);
         EditText time = ui.field("2026-12-31 12:00");
@@ -74,6 +76,7 @@ final class ClockPanel {
         ui.share(row, ui.button("换算", true, v -> update.accept(true)), 8);
         ui.add(body, row, 12);
         ui.add(body, result, 16);
+        ui.protect(dialog, body);
         dialog.show();
         update.accept(false); // Initial display never writes preferences.
         return dialog;

@@ -22,6 +22,8 @@ public final class HomeActivity extends Activity {
     private EditText search;
     private TextView count;
     private Spaces spaces;
+    private LedgerPanel ledger;
+    private int registered;
     private List<PlatformGroup.Display> entries = Collections.emptyList();
     private final EnumSet<PlatformGroup> expanded = EnumSet.noneOf(PlatformGroup.class);
     private boolean unknownExpanded, launching, loaded;
@@ -30,6 +32,7 @@ public final class HomeActivity extends Activity {
         super.onCreate(state);
         ui = new Ui(this);
         spaces = ((PawsApp)getApplication()).registry();
+        ledger = new LedgerPanel(ui, spaces, this::refresh);
         LinearLayout root = ui.box(false, 0);
         ui.secure(root);
         ScrollView scroll = new ScrollView(this);
@@ -50,6 +53,10 @@ public final class HomeActivity extends Activity {
         ui.add(cards, search, 13);
         count = ui.text("", 13, ui.teal, true);
         ui.add(cards, count, 9);
+        LinearLayout shortcuts = ui.box(true, 0);
+        ui.share(shortcuts, ui.button("额度与登记", false, v -> ledger.dashboard()), 0);
+        ui.share(shortcuts, ui.button("已归档", false, v -> ledger.archiveList()), 8);
+        ui.add(cards, shortcuts, 8);
         groups = ui.box(false, 0);
         ui.add(cards, groups, 7);
         search.addTextChangedListener(new TextWatcher() {
@@ -61,7 +68,7 @@ public final class HomeActivity extends Activity {
         });
         ui.add(cards, ui.button("工具与隐私说明", false, v -> new AlertDialog.Builder(this)
                 .setTitle("进入空间后的工具")
-                .setMessage("顶部账号可切换空间，旁边可添加本机邮箱备注、显示和复制。底部『工具』包含翻译、时区换算、网站权限、本站密码和暂停新请求。网页文件操作需手动确认。\n\n平台分类只是本机标签，与账号实际登录身份无关。此应用不读取旧版登录，卸载会丢失本机资料。仅打开 HTTPS 网页，使用系统网络和证书验证，未启用代理、VPN 或 API 网关。相机、麦克风和大致位置需每次确认，授权使用后离开前台会关闭该页。不同空间仍属同一应用，不能防御已被攻破的系统或应用。")
+                .setMessage("顶部账号可切换空间，旁边可添加本机邮箱备注、显示和复制。底部『工具』包含应用内小窗、下载空间、翻译、时区换算、网站权限、本站密码和暂停新请求。临时访客暂不支持。网页文件操作需手动确认。\n\n平台分类只是本机标签，与账号实际登录身份无关。此应用不读取旧版登录，卸载会丢失本机资料。仅打开 HTTPS 网页，使用系统网络和证书验证，未启用代理、VPN 或 API 网关。相机、麦克风和大致位置需每次确认，授权使用后离开前台会关闭该页。不同空间仍属同一应用，不能防御已被攻破的系统或应用。")
                 .setPositiveButton("知道了", null).show()), 12);
         ui.add(cards, ui.text("空间与账号资料仅保存在本机。没有自动新建、登录、访问平台或切号。", 13, ui.muted, false), 12);
         // Do not open the keyboard on first launch; the search field is opt-in.
@@ -72,12 +79,20 @@ public final class HomeActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         launching = false;
+        ledger.resume();
         refresh();
+    }
+
+    @Override protected void onPause() {
+        ledger.pause();
+        super.onPause();
     }
 
     private void refresh() {
         try {
-            entries = PlatformGroup.displays(spaces);
+            List<Spaces.Card> cards = spaces.cards();
+            registered = cards.size();
+            entries = Ledger.lobbySnapshot(cards);
             loaded = true;
             renderGroups();
         } catch (IOException | RuntimeException problem) {
@@ -93,14 +108,15 @@ public final class HomeActivity extends Activity {
     private void renderGroups() {
         groups.removeAllViews();
         String query = search.getText().toString().trim();
-        count.setText(getString(R.string.platform_space_count, entries.size(), Spaces.LIMIT));
+        count.setText(getString(R.string.platform_space_count, registered, Spaces.LIMIT));
         boolean shown = false;
-        for (PlatformGroup group : PlatformGroup.values()) shown |= renderGroup(group, query);
-        shown |= renderGroup(null, query);
+        long now = System.currentTimeMillis();
+        for (PlatformGroup group : PlatformGroup.values()) shown |= renderGroup(group, query, now);
+        shown |= renderGroup(null, query, now);
         if (!shown) ui.add(groups, ui.text("没有匹配的本机平台或账号。", 14, ui.muted, false), 10);
     }
 
-    private boolean renderGroup(PlatformGroup category, String query) {
+    private boolean renderGroup(PlatformGroup category, String query, long now) {
         List<PlatformGroup.Display> rows = new ArrayList<>();
         int total = 0;
         for (PlatformGroup.Display r : entries) if (r.group == category) {
@@ -127,20 +143,22 @@ public final class HomeActivity extends Activity {
         }
         if (opened) {
             if (category == null) ui.add(box, ui.text("分类记录不可用。仍可进入空间或手动选择分类，不会改动原身份。", 13, ui.muted, false), 6);
-            for (PlatformGroup.Display row : rows) addSpace(box, row);
+            Ledger.prioritizeLobbyGroup(rows, now);
+            for (PlatformGroup.Display row : rows) addSpace(box, row, now);
             if (rows.isEmpty()) ui.add(box, ui.text(searching && total > 0 ? "没有匹配的账号" : "还没有空间", 13, ui.muted, false), 7);
-            if (category != null && entries.size() < Spaces.LIMIT && !searching)
+            if (category != null && registered < Spaces.LIMIT && !searching)
                 ui.add(box, ui.button("＋ 新建" + PlatformGroup.label(category) + "空间", true, v -> create(category)), 8);
         }
         ui.add(groups, box, 6);
         return true;
     }
 
-    private void addSpace(LinearLayout group, PlatformGroup.Display row) {
+    private void addSpace(LinearLayout group, PlatformGroup.Display row, long now) {
         Spaces.Entry entry = row.entry;
         LinearLayout card = ui.box(false, 10);
         card.setBackground(ui.shape(ui.bg, 14));
-        ui.add(card, ui.text("账号 " + entry.slot + " · " + entry.name, 16, ui.ink, true), 0);
+        ui.add(card, ui.text("账号 " + entry.slot + " · " + entry.name +
+                (row.hasRecordedBalance(now) ? " · 手动登记有余量" : ""), 16, ui.ink, true), 0);
         LinearLayout actions = ui.box(true, 0);
         Button open = ui.button("进入", true, v -> launch(entry));
         open.setContentDescription("进入" + row.label());
@@ -180,9 +198,10 @@ public final class HomeActivity extends Activity {
 
     private void manage(PlatformGroup.Display row) {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(row.label())
-                .setItems(new String[]{"编辑本机名称", "更改平台分类"}, (d, index) -> {
+                .setItems(new String[]{"编辑本机名称", "更改平台分类", "额度、标签与备注", "归档此空间（可恢复）"}, (d, index) -> {
                     if (index == 0) rename(row.entry);
-                    else categorize(row);
+                    else if (index == 1) categorize(row);
+                    else ledger.manage(row, index == 3);
                 }).setNegativeButton("取消", null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();

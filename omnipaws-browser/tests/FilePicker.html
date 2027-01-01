@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>OmniPaws 文件选择自检</title>
+<style>
+:root {color-scheme: light dark; font: 16px/1.65 system-ui,sans-serif}
+body {margin: 2rem auto; max-width: 36rem; padding: 0 1rem}
+label, input, output {display: block; max-width: 100%; padding: .45rem 0}
+section {padding: 1rem; margin-top: 1rem; border: 1px solid #789; border-radius: 1rem}
+</style>
+<h1>文件选择自检</h1>
+<p>仅供独立测试空间使用。请只选 Paws-test.png 和 Paws-test.txt。此页仅在本地核对合成样本，不发送文件，不显示其他文件的名称或内容。</p>
+<section>
+<label>单张图片<input id="photo" type="file" accept="image/*"></label>
+<output id="one">待选择</output>
+</section>
+<section>
+<label>图片和文本一起选择<input id="mix" type="file" multiple accept=".png,text/plain"></label>
+<output id="many">待选择</output>
+</section>
+<script>
+const expected = new Map([
+  ["Paws-test.png", [68, "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"]],
+  ["Paws-test.txt", [26, "d28cac7739a4a38f4dd87a2ad4caf29cc7e70431ce5a1bea38546c6b5159580f"]]
+]);
+async function check(files, wantBoth) {
+  const seen = new Set();
+  if (files.length !== (wantBoth ? 2 : 1)) return "数量不符";
+  for (const file of files) {
+    const target = expected.get(file.name);
+    if (!target || target[0] !== file.size || seen.has(file.name) ||
+        (!wantBoth && file.name !== "Paws-test.png")) return "非预期样本";
+    seen.add(file.name);
+  }
+  for (const file of files) {
+    const bytes = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+    const hex = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+    if (hex !== expected.get(file.name)[1]) return "内容不符";
+  }
+  return "合成文件读取和校验通过";
+}
+function bind(field, result, both) {
+  const input = document.getElementById(field), out = document.getElementById(result);
+  let epoch = 0;
+  input.addEventListener("click", () => { epoch++; input.value = ""; out.textContent = "等待选择结果"; });
+  input.addEventListener("cancel", () => { epoch++; out.textContent = "已取消"; });
+  input.addEventListener("change", async () => {
+    const stamp = ++epoch;
+    let status;
+    try { status = await check(Array.from(input.files), both); }
+    catch (_) { status = "未验证，请检查选择器和安全上下文"; }
+    if (stamp === epoch) { out.textContent = status; input.value = ""; }
+  });
+}
+bind("photo", "one", false);
+bind("mix", "many", true);
+</script>
+</html>
