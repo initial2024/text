@@ -28,9 +28,8 @@ cp "$root/app/src/main/java/app/omnipaws/browser/Spaces.java" \
     "-Dorg.gradle.java.home=$JAVA_HOME" "-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/36.0.0/aapt2" \
     -Pandroid.builder.sdkDownload=false :probe:checkReleaseAarMetadata \
     :probe:checkReleaseDuplicateClasses :probe:compileReleaseJavaWithJavac)
-classes="$tmp/probe/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes/app/omnipaws/browser"
-count=$(find "$classes" -type f -name '*.class' | wc -l)
-[ "$count" = 17 ]
+classes="$tmp/probe/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes"
+count=$(python3 -B "$root/geckoview-probe/check-classes.py" probe "$classes")
 if find "$tmp" -type f \( -name '*.apk' -o -name '*.aab' -o -name '*.aar' \) -print -quit | grep -q .; then
     echo 'Unexpected package output' >&2; exit 1
 fi

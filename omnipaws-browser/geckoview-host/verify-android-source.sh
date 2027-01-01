@@ -34,9 +34,8 @@ cp "$app"/{Spaces,WebPolicy,Ui,ClockPanel,LocalTools,EmailNote,VaultKey,DeviceTr
     -Pandroid.builder.sdkDownload=false :probe:checkReleaseAarMetadata \
     :probe:checkReleaseDuplicateClasses :probe:processReleaseMainManifest :probe:compileReleaseJavaWithJavac)
 python3 "$root/geckoview-host/check-merged-manifest.py" "$tmp/probe/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml" "$(cat "$root/geckoview-host/manifest-projection.sha256")"
-classes="$tmp/probe/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes/app/omnipaws/browser"
-count=$(find "$classes" -type f -name '*.class' | wc -l)
-[ "$count" -eq 49 ]
+classes="$tmp/probe/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes"
+count=$(python3 -B "$root/geckoview-probe/check-classes.py" host "$classes")
 if find "$tmp" -type f \( -name '*.apk' -o -name '*.aab' -o -name '*.aar' \) -print -quit | grep -q .; then
     echo 'Unexpected package output' >&2; exit 1
 fi

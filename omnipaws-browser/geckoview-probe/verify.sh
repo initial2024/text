@@ -2,6 +2,7 @@
 # Optional non-packaged source/API check. Never starts Gecko, downloads or creates an APK.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -B geckoview-probe/tests/check-class-inventory.py
 : "${GECKO_AAR:?Set to the verified Mozilla arm64 GeckoView 162.0.2 AAR}"
 : "${ANDROID_37_2_JAR:?Set to official Android SDK 37.2 android.jar}"
 : "${KOTLIN_STDLIB_JAR:?Set to verified Kotlin stdlib 2.4.21 JAR}"
