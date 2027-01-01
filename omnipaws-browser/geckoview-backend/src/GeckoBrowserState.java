@@ -93,6 +93,7 @@ final class GeckoBrowserState {
     }
 
     private final GeckoProbeOwnership ownership;
+    private final GeckoDownloadGate downloads = new GeckoDownloadGate();
     private Binding active;
     private long generation;
     private String location, approvedTarget, historyCurrent, historyBack, historyForward;
@@ -132,6 +133,7 @@ final class GeckoBrowserState {
         ownership.end(binding.owner);
         binding.session = null;
         active = null;
+        downloads.invalidate();
         generation++;
         location = approvedTarget = historyCurrent = historyBack = historyForward = null;
         command = null;
@@ -146,6 +148,7 @@ final class GeckoBrowserState {
     }
 
     private void invalidateDocument() {
+        downloads.invalidate();
         generation++;
         question = null;
     }
@@ -333,6 +336,19 @@ final class GeckoBrowserState {
         if (forward) forwardHint = available;
         else backHint = available;
     }
+
+    synchronized GeckoDownloadGate.Offer download(Binding binding, Object session, String uri,
+                                                   boolean secure, int status, boolean external,
+                                                   java.util.Map<String,String> headers) {
+        return live(binding,session) ? downloads.offer(session,generation,uri,secure,status,external,headers) : null;
+    }
+    synchronized boolean approveDownload(Binding binding, Object session, GeckoDownloadGate.Offer offer) {
+        return live(binding,session) && downloads.approve(offer,session,generation);
+    }
+    // These methods are local only and never acquire the Spaces registry or this state monitor.
+    boolean authorizedDownload(GeckoDownloadGate.Offer offer) { return downloads.authorized(offer); }
+    void cancelDownload(GeckoDownloadGate.Offer offer) { downloads.cancel(offer); }
+    Object downloadLock() { return downloads; }
 
     synchronized Snapshot snapshot(Binding binding, Object session) {
         if (!live(binding, session)) return null;

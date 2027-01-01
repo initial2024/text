@@ -44,6 +44,9 @@ final class GeckoBrowserBackend {
         // No permission in this backend is implemented until real device gates pass.
         default void onPermissionDenied(GeckoBrowserState.PermissionNotice notice) {}
         default void onUnsupported(String capability) {}
+        // Return true only when the host has taken exclusive ownership of the actual response stream.
+        default boolean onDownload(GeckoBrowserBackend source, GeckoDownloadGate.Offer offer,
+                                   java.io.InputStream stream) { return false; }
         default void onLoadError(String attemptedOrigin) {}
         default void onClosed(boolean clean) {}
     }
@@ -282,6 +285,15 @@ final class GeckoBrowserBackend {
         return live(binding, session) && state.currentNotice(notice, session);
     }
 
+    boolean approveDownload(GeckoDownloadGate.Offer offer) {
+        uiThread();
+        return live(binding, session) && state.approveDownload(binding,session,offer);
+    }
+    // Worker-safe local predicates; never reenter the registry under atomic publish.
+    boolean authorizedDownload(GeckoDownloadGate.Offer offer) { return state.authorizedDownload(offer); }
+    void cancelDownload(GeckoDownloadGate.Offer offer) { state.cancelDownload(offer); }
+    Object downloadLock() { return state.downloadLock(); }
+
     private void install(GeckoBrowserState.Binding chosen, GeckoSession expected) {
         expected.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession observed, LoadRequest request) {
@@ -416,10 +428,23 @@ final class GeckoBrowserBackend {
             @Override public void onCrash(GeckoSession observed) { closeBound(chosen, observed); }
             @Override public void onKill(GeckoSession observed) { closeBound(chosen, observed); }
             @Override public void onExternalResponse(GeckoSession observed, WebResponse response) {
-                try { if (response.body != null) response.body.close(); }
-                catch (IOException | RuntimeException failure) { closeBound(chosen, observed); return; }
-                if (live(chosen, observed)) {
-                    try { host.onUnsupported("download"); } catch (RuntimeException ignored) {}
+                if (response == null) return;
+                GeckoDownloadGate.Offer offer = null;
+                boolean owned = false;
+                try {
+                    if (response.body != null && live(chosen, observed)) {
+                        offer = state.download(chosen, observed, response.uri, response.isSecure,
+                                response.statusCode, response.requestExternalApp, response.headers);
+                        if (offer != null) owned = host.onDownload(GeckoBrowserBackend.this, offer, response.body);
+                    }
+                } catch (RuntimeException ignored) { /* reject, never open an external application */ }
+                if (!owned) {
+                    state.cancelDownload(offer);
+                    try { if (response.body != null) response.body.close(); }
+                    catch (IOException | RuntimeException failure) { closeBound(chosen, observed); return; }
+                    if (live(chosen, observed)) {
+                        try { host.onUnsupported("download"); } catch (RuntimeException ignored) {}
+                    }
                 }
             }
         });

@@ -23,7 +23,7 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$tmp/local.properties"
 cp "$root/app/src/main/java/app/omnipaws/browser/Spaces.java" \
    "$root/app/src/main/java/app/omnipaws/browser/WebPolicy.java" \
    "$root/geckoview-probe/src/GeckoProbeOwnership.java" \
-   "$root/geckoview-backend/src/GeckoBrowserState.java" \
+   "$root/geckoview-backend/src/"{GeckoBrowserState,GeckoDownloadGate}.java \
    "$root/geckoview-backend/src/GeckoBrowserBackend.java" "$tmp/probe/src/main/java/app/omnipaws/browser/"
 (cd "$tmp" && gradle --offline --no-daemon --console=plain --no-scan --max-workers=1 \
     "-Dorg.gradle.java.home=$JAVA_HOME" "-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/36.0.0/aapt2" \

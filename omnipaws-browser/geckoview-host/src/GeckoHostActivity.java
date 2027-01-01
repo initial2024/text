@@ -45,6 +45,8 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private volatile GeckoRouteGate.Permit routePermit;
     private GeckoBrowserBackend backend;
     private GeckoLobby lobby;
+    private GeckoPrivateDownload pendingDownload;
+    private Runnable downloadTimeout;
     private boolean opening, openingClosed, closing;
     private FrameLayout viewport;
     private EditText address;
@@ -333,6 +335,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         ui.share(local, ui.button("时区换算", false, v -> clock(visit)), 8);
         ui.add(tools, local, 0);
         ui.add(tools, ui.button("手动翻译", false, v -> translate(visit)), 6);
+        ui.add(tools, ui.button("本空间私有下载", false, v -> showDownloads(visit)), 6);
         ui.add(tools, ui.button("未接入功能说明", false, v -> unsupported(visit)), 6);
         tools.setVisibility(View.GONE); // every space starts with folded tools
         ui.add(root, tools, 0);
@@ -364,11 +367,13 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             if (im != null) im.hideSoftInputFromWindow(address.getWindowToken(), 0);
         } catch (RuntimeException ignored) {}
         address.clearFocus();
+        cancelDownload();
         if (!backend.loadUserAddress(input) && current(visit)) ui.notice("未提交网址");
     }
 
     private boolean runStep(GeckoHostLifecycle.Visit visit, int action) {
         if (!free(visit) || backend == null) return false;
+        cancelDownload();
         if (action == 0) return backend.back();
         if (action == 1) return backend.forward();
         if (action == 2) return backend.reload();
@@ -380,7 +385,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         GeckoHostLifecycle.Visit visit = life == null ? null : life.visit();
         if (!current(visit) || snapshot == null || snapshot.slot != visit.lease.entry.slot || reported == null) return;
         if (snapshot.generation != lastGeneration) {
-            if (lastGeneration >= 0) closeModal();
+            if (lastGeneration >= 0) { cancelDownload(); closeModal(); }
             lastGeneration = snapshot.generation;
             permissionNoticeShown = false;
         }
@@ -441,8 +446,92 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         ui.notice("本阶段未接入网站权限，已拒绝请求");
     }
 
+    private DownloadStore downloadStore(GeckoHostLifecycle.Visit visit) {
+        return new DownloadStore(getNoBackupFilesDir(), this::getCacheDir, spaces, visit.lease);
+    }
+
+    @Override public boolean onDownload(GeckoBrowserBackend source, GeckoDownloadGate.Offer offer,
+                                        java.io.InputStream body) {
+        GeckoHostLifecycle.Visit visit = life == null ? null : life.visit();
+        if (!free(visit) || source != backend || offer == null || body == null ||
+                offer.generation != lastGeneration) return false;
+        final GeckoPrivateDownload transfer;
+        try {
+            transfer=GeckoPrivateDownload.claim(this, offer, body, downloadStore(visit),
+                    () -> routeCurrent() && life.locallyCurrent(visit) && source.authorizedDownload(offer),
+                    () -> source.cancelDownload(offer), source.downloadLock(),
+                    saved -> main.post(() -> {
+                        if (current(visit) && backend == source && lastGeneration == offer.generation)
+                            ui.notice(saved ? "已保存到本空间私有下载" : "未能确认下载完成；不会自动重试");
+                    }));
+        } catch (RuntimeException failure) { return false; }
+        if (transfer == null) return false;
+        pendingDownload=transfer;
+        try {
+            String size=offer.length < 0 ? "长度未确认，最多32 MiB" : offer.length + " 字节（最多32 MiB）";
+            AlertDialog dialog = new AlertDialog.Builder(this).setTitle("保存这次网页响应？")
+                    .setMessage("实际 HTTPS 响应来源：" + offer.origin + "\n" + size +
+                            "\n浏览器未提供可核实的发起页面/手势归属。只在你确认后保存到当前账号私有目录，以本机生成的文件名保留；不会打开外部应用或自动导出。")
+                    .setNegativeButton("拒绝", null).setPositiveButton("保存到本空间", null).create();
+            showModal(dialog, null);
+            Button yes=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            yes.setFilterTouchesWhenObscured(true);
+            yes.setOnClickListener(v -> {
+                if (pendingDownload != transfer || !ownsModal(dialog,visit) ||
+                        backend != source || lastGeneration != offer.generation ||
+                        !source.approveDownload(offer)) {
+                    closeModal();
+                    return;
+                }
+                pendingDownload=null;
+                if (downloadTimeout != null) main.removeCallbacks(downloadTimeout);
+                downloadTimeout=null;
+                try {
+                    closeModal();
+                    if (!transfer.start()) transfer.cancel();
+                } catch (RuntimeException failure) { transfer.cancel(); }
+            });
+            downloadTimeout=() -> { if (pendingDownload == transfer && modal == dialog) closeModal(); };
+            if (!main.postDelayed(downloadTimeout,20000L)) closeModal();
+        } catch (RuntimeException failure) {
+            if (pendingDownload == transfer) pendingDownload=null;
+            transfer.cancel();
+            try { closeModal(); } catch (RuntimeException ignored) {}
+        }
+        return true; // stream ownership transferred even if safe UI presentation failed
+    }
+    private void cancelPendingDownload() {
+        if (downloadTimeout != null) main.removeCallbacks(downloadTimeout);
+        downloadTimeout=null;
+        GeckoPrivateDownload pending=pendingDownload;
+        pendingDownload=null;
+        if (pending != null) pending.cancel();
+    }
+    private void cancelDownload() {
+        GeckoPrivateDownload active=GeckoPrivateDownload.activeFor(this);
+        if (active != null) active.cancel();
+        if (pendingDownload != null) cancelPendingDownload();
+    }
+    private void showDownloads(GeckoHostLifecycle.Visit visit) {
+        if (!free(visit)) return;
+        LinearLayout body=ui.box(false,18);
+        ui.add(body,ui.text("本空间已完整保存的私有文件。不会自动打开、分享或导出到其它应用。",13,ui.muted,false),6);
+        try {
+            java.util.List<DownloadStore.Item> files=downloadStore(visit).list();
+            if (!current(visit)) return;
+            for (DownloadStore.Item item:files)
+                ui.add(body,ui.text(item.title()+" · "+item.size+" 字节",14,ui.ink,false),8);
+            if (files.isEmpty()) ui.add(body,ui.text("暂时没有完整文件",14,ui.muted,false),8);
+        } catch (IOException | RuntimeException unavailable) { ui.notice("本空间下载资料不可用");return; }
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("本空间私有下载").setView(scroll)
+                .setPositiveButton("关闭",null).create();
+        showModal(dialog,body);
+    }
+
     @Override public void onUnsupported(String capability) {
-        if (foreground()) ui.notice("本阶段未接入文件下载，已拒绝");
+        if (foreground()) ui.notice("不满足当前私有下载条件，已拒绝");
     }
 
     @Override public void onLoadError(String attemptedOrigin) {
@@ -495,7 +584,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private void unsupported(GeckoHostLifecycle.Visit visit) {
         if (!free(visit)) return;
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("功能与验收边界")
-                .setMessage("仅基础 HTTPS 浏览、本机邮箱备注、本地时区换算和手动文本翻译。内置词条不需模型；Android 系统模型和服务网络行为尚未验收。网站权限、文件上传下载、网页选文翻译、密码管理、扩展和真实存储隔离尚未完成设备验收或迁移；代理要求只能暂停网页，不能保证阻断已发出或引擎后台网络；代理不可用。不提供授权或登录自动化。")
+                .setMessage("基础 HTTPS 浏览、本机工具和手动文本翻译；明确确认后的本空间私有下载源码已接入，尚需真机验证。内置词条不需模型；Android 系统模型和服务网络行为尚未验收。网站权限、文件上传下载、网页选文翻译、密码管理、扩展和真实存储隔离尚未完成设备验收或迁移；代理要求只能暂停网页，不能保证阻断已发出或引擎后台网络；代理不可用。不提供授权或登录自动化。")
                 .setPositiveButton("关闭", null).create();
         showModal(dialog, null);
     }
@@ -672,6 +761,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     }
 
     private void closeModal() {
+        cancelPendingDownload();
         toolEpoch++;
         if (route != null) route.dismissPrompt();
         noteLoading = false;
@@ -699,6 +789,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private void endVisit(boolean alreadyClosed, boolean clean, boolean redraw) {
         if (life == null || closing) return;
         routePermit = null;
+        cancelDownload();
         GeckoHostLifecycle.Visit oldVisit = life.beginClose(); // local UI/delegate identity invalidated first
         closing = true;
         boolean closed = clean;

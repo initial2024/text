@@ -48,3 +48,11 @@ python3 -B geckoview-host/prepare-project.py verify /path/to/new-empty-gecko-sou
 `verify.sh` 和 `verify-android-source.sh` 都由这一准备器产生同一精确Java源集；后者仍限定官方SDK与已校验离线制品，重核依赖锁、元数据、重名类、真实合并清单与Java编译并拒绝生成任何APK/AAB/AAR。若云工作区消失，保留源提交及官方依赖摘要；用 ENGINE_162.md 固定官方坐标和已授权安装的正式工具链恢复，不修改版本、不换不明来源、不使用其他宿主二进制或旧账号目录。生成的是可恢复、可检查的源工程，不是成品或发行许可。正式发行的许可与通知缺口见 [组件许可记录](NOTICE_BOUNDARY.md)。
 
 **磁盘优先的正常 ARM64/native 配置。** 独立生成项目显式固定 `ndk { abiFilters 'arm64-v8a' }` 和 `packaging { jniLibs { useLegacyPackaging = false } }`，并由实际 AGP 的 `checkPreparedNativePolicy` 核对已解析的配置值。使用原正式单 ARM64 AAR，不另行缩减或修改任何引擎、资源、许可/NOTICE、消费者 R8 规则或 ELF。此前本来就是单 ABI，不能凭该配置宣称已经减少安装占用。后续真实 APK 需要核对二进制合并清单、非压缩/16 KiB 原生 ZIP 对齐、原文件哈希及真机安装/数据/cache GiB；这里只验证源码项目与构建配置。
+
+## 普通 HTTPS 私有下载（候选源码、非设备通过）
+
+使用真正 GeckoView `onExternalResponse` 的响应流与 `WebResponse.uri/isSecure/statusCode`；不是地址栏、推测网页身份、下载客户端再次请求或站点提供的文件路径。仅接受本会话当前代次、正常安全 HTTPS 200 响应，明确拒绝外部 app 请求、长度无效/超限（32 MiB）、非200/非HTTPS、非当前空间、并发和任何无法核实的状态。此公开 API 不证明实际发起页面/frame或用户手势，**无论事件如何报告都要用户在原生弹窗确认真实响应来源**；不会自动确认或重试。弹窗20秒取消，导航、停止、进入后台、切换、销毁或归属失效取消；现有真实状态代次失效时同步撤销精确批准票据，与原 `DownloadStore` 最终原子发布同一锁。一个进程只保留一项待确认/传输/清理中的响应，线程失败和关闭未确认时不恢复自动下载。文件最多32 MiB，以私有暂存区流式复制及完整验证后原子移入该独立空间目录，名称本机生成；工具只展示完整文件的通用名称和长度。不会打开、外导、分享、读取其他空间或扫除原资料。真机尚需观察 Gecko 实际外部响应、页面停止等事件顺序；未知顺序可能安全取消而非保存，不以合成流代替Android通过。
+
+真实 API 审计：固定162的 `FilePrompt` 只有type/mimeTypes/capture、父类title与确认Uri/Uri[]等接口，没有可靠origin/frame/contextId；现有系统选择器会触发宿主onPause撤销会话，不能为返回结果绕过此前的归属门禁。因此上传仍拒绝，外部文件导出也未启用。Android权限回调只有会话、权限字符串和callback，没有来源；ContentPermission 有uri/contextId/thirdPartyOrigin/privateMode/value，StorageController有按URI/context及privateMode的读取和setPermission接口，但目前没在实际Gecko设备证实存储权限的维度、自动缓存、授权/撤销及导航顺序，也没有为其启用新的Android权限。原全部拒绝内容/媒体/Android权限及剪贴板授权保持不变，不用地址栏代替调用来源。密码库、扩展、代理等未验收功能仍不启用。
+
+本次源集新增2个完整下载源类及既有 `DownloadStore` 共3个Java；可恢复工程25 Java、9资源、45文件，仍为完全独立宿主。初步源码层后端新增Gate/Offer两个类，宿主另新增DownloadStore/Item/GeckoPrivateDownload三个类；逐名校验完整库存（探针19、后端33、宿主67）。所有测试只使用内存字节流和新临时目录，不访问真实网站或账号；尚无 APK 或真实运行宣称。
