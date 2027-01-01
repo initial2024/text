@@ -185,13 +185,15 @@ final class AccountBrowserStore {
         if(!prefs(c).edit().putString(provider+"."+index,expected).commit())
             throw new IllegalStateException("account_recovery_write_failed");
     }
+    private static boolean hasSlotTrace(SharedPreferences p,String key){
+        return p.contains(key+".tracking_protection")||p.contains(key+".manual_hour_events")||
+            p.contains(key+".user_budget_utc_day")||p.contains(key+".user_budget_completed");
+    }
     private static void checkUnopened(Context c,SharedPreferences p,String provider,int index){
         String key=provider+"."+index;
         if(p.contains(provider+".selected")&&p.getInt(provider+".selected",-1)==index)
             throw new IllegalStateException("selected_login_context_missing_preserve_data");
-        if(index>=2||history(c).contains(key)||p.contains(GUARD+key)||p.contains(key+".tracking_protection")||
-            p.contains(key+".manual_hour_events")||p.contains(key+".user_budget_utc_day")||
-            p.contains(key+".user_budget_completed"))
+        if(index>=2||history(c).contains(key)||p.contains(GUARD+key)||hasSlotTrace(p,key))
             throw new IllegalStateException("login_context_missing_preserve_data");
     }
     /** Lookup for permission management; never initializes an unopened slot. */
@@ -293,33 +295,68 @@ final class AccountBrowserStore {
             SharedPreferences used=history(c);
             for(int i=0;i<AccountBrowserSlots.MAX_SLOTS;i++){
                 String owner=provider+"."+i;
-                if(p.contains(owner)||p.contains(GUARD+owner)||used.contains(owner))
+                if(p.contains(owner)||p.contains(GUARD+owner)||used.contains(owner)||hasSlotTrace(p,owner))
                     throw new IllegalStateException("saved_selection_missing");
             }
-            if(n>2)throw new IllegalStateException("saved_selection_missing");
+            String last=lastSelectedProvider(c);
+            if(n>2||provider.equals(last)||(last.isEmpty()&&p.contains("last_provider")))
+                throw new IllegalStateException("saved_selection_missing");
             return 0;
         }
         final int index;
         try{index=p.getInt(key,-1);}
         catch(ClassCastException invalid){throw new IllegalStateException("saved_selection_invalid",invalid);}
         if(index<0||index>=n)throw new IllegalStateException("saved_selection_invalid");
+        // A valid index alone cannot establish ownership. Never create a slot here.
+        try{
+            if(savedContextId(c,provider,index)==null)
+                throw new IllegalStateException("saved_selection_missing");
+        }catch(ClassCastException invalid){throw new IllegalStateException("saved_selection_invalid",invalid);}
         return index;
     }
     /** A corrupt or missing historical selection must not be shown as another account. */
     static synchronized int selectedForDisplay(Context c,String provider){
-        try{return selectedForOpen(c,provider);}
+        try{
+            return prefs(c).contains(provider+".selected")?selectedForOpen(c,provider):-1;
+        }
         catch(RuntimeException unavailable){return -1;}
     }
     static synchronized void select(Context c,String provider,int index){
         contextId(c,provider,index);
-        if(!prefs(c).edit().putInt(provider+".selected",index)
-            .putString("last_provider",provider).commit())
-            throw new IllegalStateException("selection_persistence_failed");
+        SharedPreferences p=prefs(c);
+        String key=provider+".selected";
+        java.util.Map<String,?> before=p.getAll();
+        boolean saved=false;
+        try{
+            saved=p.edit().putInt(key,index).putString("last_provider",provider).commit();
+        }finally{
+            // Android publishes changes in process before reporting a disk failure.
+            // Restore only our pair, including an old malformed value. Never clear the registry.
+            if(!saved){
+                SharedPreferences.Editor undo=p.edit();
+                restoreField(undo,key,before.get(key));
+                restoreField(undo,"last_provider",before.get("last_provider"));
+                undo.commit(); // Best effort on disk. The original operation still failed.
+            }
+        }
+        if(!saved)throw new IllegalStateException("selection_persistence_failed");
+    }
+    @SuppressWarnings("unchecked")
+    private static void restoreField(SharedPreferences.Editor edit,String key,Object value){
+        if(value==null)edit.remove(key);
+        else if(value instanceof Integer)edit.putInt(key,(Integer)value);
+        else if(value instanceof String)edit.putString(key,(String)value);
+        else if(value instanceof Boolean)edit.putBoolean(key,(Boolean)value);
+        else if(value instanceof Long)edit.putLong(key,(Long)value);
+        else if(value instanceof Float)edit.putFloat(key,(Float)value);
+        else if(value instanceof java.util.Set)edit.putStringSet(key,(java.util.Set<String>)value);
     }
     /** Reflects the last OPENED auxiliary Gecko context, never original 8787. */
     static synchronized String lastSelectedProvider(Context c){
-        String provider=prefs(c).getString("last_provider","");
-        return AccountBrowserSlots.supported(provider)?provider:"";
+        try{
+            String provider=prefs(c).getString("last_provider","");
+            return AccountBrowserSlots.supported(provider)?provider:"";
+        }catch(ClassCastException invalid){return "";}
     }
 
     /** No guessed platform-safe count: feature OFF and budget unset by default. */

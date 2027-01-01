@@ -17,6 +17,7 @@ java -cp "$tmp" com.omnigate.integrated.RelayResourceBoundsTest
 for phase in registry live restart; do
  java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.SpaceTest "$phase"
 done
+java -cp "$tmp" com.omnigate.integrated.LegacyBoundaryProbe
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.ScopeTest
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.WindowScopeTest
 java -Dtest.root="$tmp" -cp "$tmp" com.omnigate.integrated.R5Test
@@ -98,5 +99,13 @@ assert 'owner.equals(record.substring(0,split))' in meta
 assert 'AccountBrowserStore.selectedForDisplay(host,provider)' in browse
 assert 'AccountBrowserStore.selectedForDisplay(this,last)' in home and '上次账号未确认' in home
 print("LEGACY MANUAL EMAIL / SELECTION / HELP STRUCTURE PASS checks=22")
+email=quick.split('private static void emailNote(',1)[1].split('private static void toggleFoldMemory',1)[0]
+assert email.index('if(!dialog.isShowing()||a.isFinishing()||a.isDestroyed()') < email.index('input.setText(opened)')
+assert email.index('FLAG_SECURE') < email.index('opened=AccountMetadataStore.emailNote')
+assert 'AccountMetadataStore.replaceEmailNote(a,provider,slot,owner,opened,input.getText().toString())' in email
+copy=email.split('dialog.getButton(AlertDialog.BUTTON_NEUTRAL)',1)[1]
+assert copy.index('synchronized(AccountBrowserStore.class)') < copy.rindex('!emailDialogCurrent(') < copy.index('confirmedEmailNote(a,provider,slot,owner,opened)') < copy.index('clipboard.setPrimaryClip(')
+assert 'input.getText()' not in copy and email.count('setPrimaryClip(')==1
+print("LEGACY EMAIL DIALOG SOURCE PASS checks=5")
 
 PY

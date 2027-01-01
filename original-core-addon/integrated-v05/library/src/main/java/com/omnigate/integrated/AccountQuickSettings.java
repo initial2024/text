@@ -109,6 +109,7 @@ final class AccountQuickSettings {
             AccountBrowserStore.owns(a,provider,slot,owner);
     }
     private static void emailNote(Activity a,String provider,int slot,String owner){
+        if(a.isFinishing()||a.isDestroyed())return;
         if(!AccountBrowserStore.owns(a,provider,slot,owner)){
             feedback(a,"请先打开已登记的账号空间，再添加邮箱备注");return;
         }
@@ -132,14 +133,18 @@ final class AccountQuickSettings {
             dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnDismissListener(ignored->input.discard());
         dialog.setOnShowListener(ignored->{
-            if(dialog.getWindow()!=null)
-                dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            if(!dialog.isShowing()||a.isFinishing()||a.isDestroyed()||dialog.getWindow()==null){
+                dialog.dismiss();return;
+            }
+            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            final String opened;
             try{
                 synchronized(AccountBrowserStore.class){
                     if(!AccountBrowserStore.owns(a,provider,slot,owner)){
                         dialog.dismiss();feedback(a,"空间已变化");return;
                     }
-                    input.setText(AccountMetadataStore.emailNote(a,provider,slot,owner));
+                    opened=AccountMetadataStore.emailNote(a,provider,slot,owner);
+                    input.setText(opened);
                 }
             }catch(RuntimeException invalid){
                 dialog.dismiss();feedback(a,"无法读取此空间的邮箱备注");return;
@@ -149,10 +154,10 @@ final class AccountQuickSettings {
                     dialog.dismiss();feedback(a,"空间已变化，未保存");return;
                 }
                 try{
-                    AccountMetadataStore.setEmailNote(a,provider,slot,owner,input.getText().toString());
+                    AccountMetadataStore.replaceEmailNote(a,provider,slot,owner,opened,input.getText().toString());
                     dialog.dismiss();feedback(a,"邮箱备注已保存");
                 }catch(IllegalArgumentException invalid){input.setError("请输入邮箱地址，或留空清除");}
-                catch(RuntimeException failure){dialog.dismiss();feedback(a,"无法保存此空间的邮箱备注");}
+                catch(RuntimeException failure){dialog.dismiss();feedback(a,"备注已变化或保存失败，请重新打开核对");}
             });
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
                 if(!emailDialogCurrent(a,dialog,provider,slot,owner)){
@@ -161,7 +166,7 @@ final class AccountQuickSettings {
                 try{
                     synchronized(AccountBrowserStore.class){
                         if(!emailDialogCurrent(a,dialog,provider,slot,owner))return;
-                        String value=AccountMetadataStore.emailNote(a,provider,slot,owner);
+                        String value=AccountMetadataStore.confirmedEmailNote(a,provider,slot,owner,opened);
                         if(value.isEmpty()){feedback(a,"当前空间没有已保存邮箱");return;}
                         android.content.ClipboardManager clipboard=(android.content.ClipboardManager)
                             a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
@@ -169,7 +174,7 @@ final class AccountQuickSettings {
                         clipboard.setPrimaryClip(AccountInput.sensitiveClip("邮箱备注",value));
                     }
                     feedback(a,"已复制邮箱备注");
-                }catch(RuntimeException failure){feedback(a,"无法复制此空间的邮箱备注");}
+                }catch(RuntimeException failure){dialog.dismiss();feedback(a,"备注已变化或复制失败，请重新打开核对");}
             });
         });
         dialog.show();

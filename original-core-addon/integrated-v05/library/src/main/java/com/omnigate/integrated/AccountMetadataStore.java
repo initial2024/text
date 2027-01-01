@@ -70,28 +70,61 @@ final class AccountMetadataStore {
                 validateEmailNote(record.substring(split+1)):"";
         }
     }
+    /** The editor may have outlived another edit of this same account. */
+    static String confirmedEmailNote(Context c,String provider,int slot,String owner,String opened){
+        String saved=emailNote(c,provider,slot,owner);
+        if(!saved.equals(opened))throw new IllegalStateException("email_note_changed");
+        return saved;
+    }
+    static void replaceEmailNote(Context c,String provider,int slot,String owner,String opened,String raw){
+        synchronized(AccountBrowserStore.class){
+            confirmedEmailNote(c,provider,slot,owner,opened);
+            setEmailNote(c,provider,slot,owner,raw);
+        }
+    }
     static void setEmailNote(Context c,String provider,int slot,String owner,String raw){
         synchronized(AccountBrowserStore.class){
             if(!AccountBrowserStore.owns(c,provider,slot,owner))
                 throw new IllegalStateException("email_note_owner_changed");
             String value=validateEmailNote(raw);
             String field=key(c,provider,slot)+".email_note";
-            SharedPreferences.Editor edit=store(c).edit();
+            SharedPreferences p=store(c);
+            String before=p.getString(field,null);
+            SharedPreferences.Editor edit=p.edit();
             if(value.isEmpty())edit.remove(field);
             else edit.putString(field,owner+"\n"+value);
-            if(!edit.commit())throw new IllegalStateException("email_note_save_failed");
+            boolean saved=false;
+            try{saved=edit.commit();}
+            finally{
+                // A failed commit can already be visible to the clipboard reader.
+                // Restore this field under the owner lock, without claiming durable success.
+                if(!saved){
+                    SharedPreferences.Editor undo=p.edit();
+                    if(before==null)undo.remove(field);else undo.putString(field,before);
+                    undo.commit();
+                }
+            }
+            if(!saved)throw new IllegalStateException("email_note_save_failed");
         }
     }
     private static String validateEmailNote(String raw){
-        String s=raw==null?"":raw.trim();
+        if(raw==null)return "";
+        // Reject controls before trimming: a newline alone must not mean "clear".
+        for(int i=0;i<raw.length();){
+            int cp=raw.codePointAt(i);
+            if(Character.isISOControl(cp)||Character.getType(cp)==Character.FORMAT||
+                    Character.getType(cp)==Character.SURROGATE)
+                throw new IllegalArgumentException("invalid_email_note");
+            i+=Character.charCount(cp);
+        }
+        String s=raw.trim();
         if(s.isEmpty())return "";
         int at=s.indexOf('@');
         if(s.length()>254||at<1||at!=s.lastIndexOf('@')||at==s.length()-1)
             throw new IllegalArgumentException("invalid_email_note");
         for(int i=0;i<s.length();i++){
             char ch=s.charAt(i);
-            if(Character.isISOControl(ch)||Character.isWhitespace(ch)||Character.isSpaceChar(ch)||
-                    Character.getType(ch)==Character.FORMAT)
+            if(Character.isWhitespace(ch)||Character.isSpaceChar(ch))
                 throw new IllegalArgumentException("invalid_email_note");
         }
         return s;

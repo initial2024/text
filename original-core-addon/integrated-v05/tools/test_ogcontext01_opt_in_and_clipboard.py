@@ -75,6 +75,7 @@ stubs = {
 "android/content/SharedPreferences.java":r'''
 package android.content;
 public interface SharedPreferences {
+  java.util.Map<String,?> getAll();
   int getInt(String k,int fallback);
   long getLong(String k,long fallback);
   boolean getBoolean(String k,boolean fallback);
@@ -86,6 +87,8 @@ public interface SharedPreferences {
     Editor putBoolean(String k,boolean value);
     Editor putInt(String k,int value);
     Editor putLong(String k,long value);
+    Editor putFloat(String k,float value);
+    Editor putStringSet(String k,java.util.Set<String> value);
     Editor remove(String k);
     boolean commit();
   }
@@ -108,6 +111,7 @@ public class Context {
   }
   private static final class FakePrefs implements SharedPreferences{
     final Map<String,Object> vals=new HashMap<>();
+    public Map<String,?> getAll(){return new HashMap<>(vals);}
     public int getInt(String k,int fallback){
       Object v=vals.get(k);return v instanceof Integer?(Integer)v:fallback;}
     public long getLong(String k,long fallback){
@@ -125,6 +129,8 @@ public class Context {
         public SharedPreferences.Editor putBoolean(String k,boolean v){puts.put(k,v);return this;}
         public SharedPreferences.Editor putInt(String k,int v){puts.put(k,v);return this;}
         public SharedPreferences.Editor putLong(String k,long v){puts.put(k,v);return this;}
+        public SharedPreferences.Editor putFloat(String k,float v){puts.put(k,v);return this;}
+        public SharedPreferences.Editor putStringSet(String k,java.util.Set<String> v){puts.put(k,new java.util.HashSet<>(v));return this;}
         public SharedPreferences.Editor remove(String k){removes.add(k);return this;}
         public boolean commit(){for(String k:removes)vals.remove(k);
           vals.putAll(puts);return true;}
