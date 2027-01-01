@@ -5,6 +5,14 @@ import android.app.AlertDialog;
 import android.app.Application;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
+import android.database.Cursor;
+import android.os.Process;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -21,6 +29,7 @@ import android.widget.*;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.SecretKey;
 import org.mozilla.geckoview.GeckoView;
 
@@ -34,6 +43,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private static GeckoHostActivity processActivity;
     private static GeckoRouteGate processRoute; // only the distinct host's default process
     private static final long REVEAL_MS = 15000L;
+    private static final AtomicReference<GeckoExportPlan.Ticket> EXPORT_WORKER = new AtomicReference<>();
 
     private enum NoteAction { EDIT, SHOW, COPY, CLEAR }
 
@@ -50,6 +60,9 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private GeckoPermissionSnapshot.Ticket permissionRead;
     private GeckoBrowserBackend permissionSource;
     private Runnable permissionReadTimeout;
+    private final GeckoExportPlan exportPlan = new GeckoExportPlan();
+    private GeckoExportPlan.Ticket exportConfirmation;
+    private Runnable exportTimeout;
     private boolean opening, openingClosed, closing;
     private FrameLayout viewport;
     private EditText address;
@@ -99,13 +112,14 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         super.onTopResumedActivityChanged(top);
         if (life == null) return;
         life.top(top);
-        if (!top) endVisit(false, true, false);
+        if (!top) { pauseExport(); endVisit(false, true, false); }
         else if (life.visible() && life.visit() == null) renderHall();
     }
 
     @Override protected void onPause() {
         if (life != null) {
             life.resumed(false);
+            pauseExport();
             endVisit(false, true, false);
         }
         super.onPause();
@@ -114,6 +128,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     @Override protected void onDestroy() {
         if (life != null) {
             life.destroyed();
+            cancelExport(false);
             endVisit(false, true, false);
         }
         if (processActivity == this) processActivity = null;
@@ -121,6 +136,11 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     }
 
     @Override public void onBackPressed() {
+        if (exportPlan.current()!=null) {
+            cancelExport(true);
+            endVisit(false,true,true);
+            return;
+        }
         if (life != null && life.visit() != null) {
             GeckoBrowserState.Snapshot current = backend == null ? null : backend.snapshot();
             if (current != null && current.back && runStep(life.visit(), 0)) return;
@@ -170,6 +190,10 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             ui.add(cards, ui.text("引擎或归属释放未确认。本次进程不再打开空间，请退出后核查。", 16, ui.ink, true), 18);
             ui.add(cards, ui.button("退出", false, v -> finish()), 12);
             return;
+        }
+        if (exportPlan.current()!=null) {
+            renderExportStage(cards);
+            return; // no lobby, selection or route change during a file-only handoff
         }
         renderRouteStatus(cards);
         lobby = new GeckoLobby(ui, spaces, cards,
@@ -569,19 +593,200 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private void showDownloads(GeckoHostLifecycle.Visit visit) {
         if (!free(visit)) return;
         LinearLayout body=ui.box(false,18);
-        ui.add(body,ui.text("本空间已完整保存的私有文件。不会自动打开、分享或导出到其它应用。",13,ui.muted,false),6);
+        ui.add(body,ui.text("本空间已完整保存的私有文件。导出会关闭当前网页，再由你选择系统保存位置并确认。不会自动导出、分享或打开。",13,ui.muted,false),6);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("本空间私有下载").setView(scroll)
+                .setPositiveButton("关闭",null).create();
         try {
             java.util.List<DownloadStore.Item> files=downloadStore(visit).list();
             if (!current(visit)) return;
             for (DownloadStore.Item item:files)
-                ui.add(body,ui.text(item.title()+" · "+item.size+" 字节",14,ui.ink,false),8);
+                ui.add(body,ui.button(item.title()+" · "+item.size+" 字节 · 导出…",false,
+                        v -> askExport(dialog,visit,item)),8);
             if (files.isEmpty()) ui.add(body,ui.text("暂时没有完整文件",14,ui.muted,false),8);
         } catch (IOException | RuntimeException unavailable) { ui.notice("本空间下载资料不可用");return; }
-        ScrollView scroll=new ScrollView(this);
-        scroll.addView(body);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("本空间私有下载").setView(scroll)
-                .setPositiveButton("关闭",null).create();
         showModal(dialog,body);
+    }
+
+    private int reserveExportCode() {
+        synchronized (GeckoHostActivity.class) {
+            // Never recycle an Android result request code across Activity/process recreation.
+            // Only the small counter is persistent; never the picker ticket, selected URI or file.
+            SharedPreferences prefs=getSharedPreferences("gecko-export-codes",MODE_PRIVATE);
+            int code=prefs.getInt("next",GeckoExportPlan.FIRST_CODE);
+            int next=GeckoExportPlan.nextCode(code);
+            if(!prefs.edit().putInt("next",next).commit()) throw new IllegalStateException("export code unavailable");
+            return code;
+        }
+    }
+
+    private void askExport(AlertDialog list,GeckoHostLifecycle.Visit visit,DownloadStore.Item item) {
+        if(!ownsModal(list,visit) || item==null || exportPlan.current()!=null) return;
+        if(GeckoPrivateDownload.activeFor(this)!=null || EXPORT_WORKER.get()!=null) {
+            ui.notice("请先等待或取消当前文件传输");return;
+        }
+        closeModal();
+        if(!current(visit)) return;
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("导出此完整文件？")
+                .setMessage(item.title()+" · "+item.size+" 字节\n将先关闭当前网页、退役浏览租约，再打开系统文档选择器。返回后还需确认写入；不会自动打开网页。")
+                .setNegativeButton("取消",null).setPositiveButton("关闭网页并选择位置",null).create();
+        showModal(d,null);
+        Button yes=d.getButton(AlertDialog.BUTTON_POSITIVE);
+        yes.setFilterTouchesWhenObscured(true);
+        yes.setOnClickListener(v -> {
+            if(!ownsModal(d,visit) || GeckoPrivateDownload.activeFor(this)!=null || EXPORT_WORKER.get()!=null) return;
+            try { downloadStore(visit).verifyExport(item,()->current(visit)); }
+            catch(IOException | RuntimeException changed){ui.notice("原文件已无法核实，未打开选择器");closeModal();return;}
+            Spaces.Entry entry=visit.lease.entry;
+            closeModal();endVisit(false,true,false); // no Gecko runtime visit or prior lease survives picker
+            if(!life.maySelect() || life.blocked() || backend!=null) { renderHall();return; }
+            GeckoExportPlan.Ticket ticket=null;
+            try {
+                ticket=exportPlan.begin(entry,item,reserveExportCode());
+                if(ticket==null) throw new IllegalStateException("no export ticket");
+                renderHall();
+                Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,item.title());
+                exportPlan.launched(ticket); // a failed launch may still leave a provider-created document
+                startActivityForResult(intent,ticket.code);
+                final GeckoExportPlan.Ticket expected=ticket;
+                exportTimeout=() -> {
+                    if(exportPlan.current()!=expected) return;
+                    cancelExport(true);endVisit(false,true,true);
+                };
+                if(!main.postDelayed(exportTimeout,300000L)) {cancelExport(true);renderHall();}
+            } catch(RuntimeException unavailable) {
+                cancelExport(true);ui.notice("系统文档选择器不可用");renderHall();
+            }
+        });
+    }
+
+    private boolean grantedExport(Uri uri) {
+        return uri!=null && "content".equals(uri.getScheme()) && uri.getUserInfo()==null &&
+                uri.getFragment()==null && DocumentsContract.isDocumentUri(this,uri) &&
+                !DocumentsContract.isTreeUri(uri) && checkUriPermission(uri,Process.myPid(),Process.myUid(),
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION)==PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean emptyExport(Uri uri) {
+        if(!grantedExport(uri)) return false;
+        // Do not silently truncate an existing/non-empty or unverifiable document.
+        // The provider may refuse size metadata; in that case no write is attempted.
+        try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.SIZE},null,null,null)) {
+            return c!=null && c.moveToFirst() && c.getColumnIndex(OpenableColumns.SIZE)>=0 &&
+                    !c.isNull(c.getColumnIndex(OpenableColumns.SIZE)) &&
+                    c.getLong(c.getColumnIndex(OpenableColumns.SIZE))==0 && !c.moveToNext();
+        } catch(RuntimeException unavailable) { return false; }
+    }
+
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        GeckoExportPlan.Ticket ticket=exportPlan.waitingCode(requestCode);
+        if(ticket==null) return;
+        boolean accepted=false;
+        try {
+            Uri selected=data==null?null:data.getData();
+            ClipData clip=data==null?null:data.getClipData();
+            boolean single=clip==null || (clip.getItemCount()==1 && selected!=null &&
+                    selected.equals(clip.getItemAt(0).getUri()));
+            accepted=resultCode==Activity.RESULT_OK && data!=null && single &&
+                    (data.getFlags()&Intent.FLAG_GRANT_WRITE_URI_PERMISSION)!=0 &&
+                    grantedExport(selected) && exportPlan.select(ticket,selected);
+        } catch(RuntimeException unavailable) { /* reject invalid or stale grants */ }
+        if(!accepted) cancelExport(true);
+        if(life!=null && life.visible() && life.visit()==null) renderHall();
+    }
+
+    private void renderExportStage(LinearLayout cards) {
+        GeckoExportPlan.Ticket ticket=exportPlan.current();
+        if(ticket==null) return;
+        ui.add(cards,ui.text("导出 · 账号 "+ticket.entry.slot+" · "+ticket.file.title(),16,ui.ink,true),10);
+        if(exportPlan.waiting()) ui.add(cards,ui.text("等待系统文档选择器。浏览网页已关闭。",14,ui.muted,false),8);
+        else if(exportPlan.returned(ticket)) {
+            ui.add(cards,ui.text("系统已返回一个保存位置，仍未写入。请核对文件。",14,ui.muted,false),8);
+            ui.add(cards,ui.button("确认导出到已选择位置",true,v -> confirmExport(ticket)),8);
+        } else ui.add(cards,ui.text("文件专用处理，不会启动浏览器。",14,ui.muted,false),8);
+        ui.add(cards,ui.button("取消导出",false,v -> {
+            if(exportPlan.current()==ticket){cancelExport(true);endVisit(false,true,true);}
+        }),8);
+    }
+
+    private void confirmExport(GeckoExportPlan.Ticket ticket) {
+        if(!exportPlan.returned(ticket) || !life.maySelect() || modal!=null || !hasWindowFocus() || backend!=null) return;
+        Object raw=ticket.destination();
+        if(!(raw instanceof Uri)) {cancelExport(true);renderHall();return;}
+        Uri destination=(Uri)raw;
+        if(!grantedExport(destination)) {cancelExport(true);renderHall();return;}
+        AlertDialog d=new AlertDialog.Builder(this).setTitle("写入已选择的文档？")
+                .setMessage("从账号 "+ticket.entry.slot+" 的私有目录核对并保存 "+ticket.file.title()+
+                        "（"+ticket.file.size+" 字节）。只写你选择的文档；取消或中断时系统目标可能为空或不完整，不自动删除或重试。")
+                .setNegativeButton("取消",null).setPositiveButton("确认写入",null).create();
+        exportConfirmation=ticket;showModal(d,null);
+        Button yes=d.getButton(AlertDialog.BUTTON_POSITIVE);yes.setFilterTouchesWhenObscured(true);
+        yes.setOnClickListener(v -> {
+            if(modal!=d || exportConfirmation!=ticket || !d.isShowing() || !life.maySelect() ||
+                    !exportPlan.returned(ticket) || !grantedExport(destination) || backend!=null) {
+                closeModal();renderHall();return;
+            }
+            exportConfirmation=null;
+            if(!exportPlan.approve(ticket,destination)){closeModal();cancelExport(true);renderHall();return;}
+            closeModal();
+            if(!EXPORT_WORKER.compareAndSet(null,ticket)) {cancelExport(true);renderHall();return;}
+            // Only an idle registry can obtain a new FILE-ONLY lease. It is not the old browser lease.
+            renderHall();
+            final GeckoHostLifecycle.Visit fileVisit;
+            try { fileVisit=life.enterFile(ticket.entry); }
+            catch(IOException | RuntimeException occupied){
+                EXPORT_WORKER.compareAndSet(ticket,null);cancelExport(true);renderHall();return;
+            }
+            try {
+                DownloadStore store=downloadStore(fileVisit);
+                Thread worker=new Thread(() -> {
+                    boolean saved=false;
+                    try {
+                        saved=GeckoFileExport.write(exportPlan,ticket,store,
+                                () -> life.locallyCurrent(fileVisit) && spaces.current(fileVisit.lease),
+                                new GeckoFileExport.Destination() {
+                                    @Override public boolean empty() { return emptyExport(destination); }
+                                    @Override public java.io.OutputStream open() throws IOException {
+                                        if(!grantedExport(destination)) throw new IOException("expired selected document");
+                                        return getContentResolver().openOutputStream(destination,"w");
+                                    }
+                                });
+                    } finally {
+                        EXPORT_WORKER.compareAndSet(ticket,null);
+                        final boolean done=saved;
+                        main.post(() -> {
+                            if(life.visit()==fileVisit) endVisit(false,true,false);
+                            String notice=exportPlan.finish(ticket,done && !life.blocked());
+                            if(notice!=null) {
+                                clearExportTimeout();ui.notice(notice);
+                                if(life.visible() && life.visit()==null) renderHall();
+                            }
+                        });
+                    }
+                },"paws-gecko-user-export");
+                worker.setDaemon(true);worker.start();
+            } catch(RuntimeException failure) {
+                EXPORT_WORKER.compareAndSet(ticket,null);cancelExport(true);
+                endVisit(false,true,true);
+            }
+        });
+    }
+
+    private void clearExportTimeout() {
+        if(exportTimeout!=null) main.removeCallbacks(exportTimeout);
+        exportTimeout=null;
+    }
+    private void cancelExport(boolean notice) {
+        clearExportTimeout();exportConfirmation=null;
+        String warning=exportPlan.cancel(exportPlan.current());
+        if(notice && warning!=null && ui!=null) ui.notice(warning);
+    }
+    // Picker pause may keep only the exact local plan in this Activity, not a browser
+    // or file lease; returned/confirmed/working operations are invalidated on any new pause.
+    private void pauseExport() {
+        if(!exportPlan.waiting()) cancelExport(true);
     }
 
     @Override public void onUnsupported(String capability) {
@@ -638,7 +843,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private void unsupported(GeckoHostLifecycle.Visit visit) {
         if (!free(visit)) return;
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("功能与验收边界")
-                .setMessage("基础 HTTPS 浏览、本机工具和手动文本翻译；明确确认后的本空间私有下载源码已接入，尚需真机验证。内置词条不需模型；Android 系统模型和服务网络行为尚未验收。网站权限、文件上传下载、网页选文翻译、密码管理、扩展和真实存储隔离尚未完成设备验收或迁移；代理要求只能暂停网页，不能保证阻断已发出或引擎后台网络；代理不可用。不提供授权或登录自动化。")
+                .setMessage("基础 HTTPS 浏览、本机工具和手动文本翻译；明确确认后的本空间私有下载及用户主动外导源码已接入，尚需真机验证。内置词条不需模型；Android 系统模型和服务网络行为尚未验收。网站权限、文件上传下载、网页选文翻译、密码管理、扩展和真实存储隔离尚未完成设备验收或迁移；代理要求只能暂停网页，不能保证阻断已发出或引擎后台网络；代理不可用。不提供授权或登录自动化。")
                 .setPositiveButton("关闭", null).create();
         showModal(dialog, null);
     }
@@ -815,6 +1020,8 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     }
 
     private void closeModal() {
+        boolean cancelledExportDialog=exportConfirmation!=null;
+        if(cancelledExportDialog){cancelExport(true);}
         cancelPermissionRead();
         cancelPendingDownload();
         toolEpoch++;
@@ -839,6 +1046,8 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             old.dismiss();
         }
         if (pending != null) pending.accept(false);
+        if(cancelledExportDialog && life!=null && life.visible() && life.visit()==null && !closing)
+            renderHall();
     }
 
     private void endVisit(boolean alreadyClosed, boolean clean, boolean redraw) {

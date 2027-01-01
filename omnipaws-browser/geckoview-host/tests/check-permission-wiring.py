@@ -22,5 +22,6 @@ ok(st.count('downloads.invalidate();\n        permissionQuery=null;')==2,'genera
 ok('if (!main.post(() -> {' in be and 'if (!state.finishPermissions(snapshot.ticket)) return;' in be,'async exact result checked before delivery')
 ok('本站权限（只读）' in ui and 'source.readPermissions(snapshot -> {' in ui and 'permissionReadTimeout' in ui,'explicit local read UI')
 ok('permissionRead!=snapshot.ticket' in ui and '!ownsModal(dialog,visit)' in ui and 'lastGeneration!=snapshot.ticket.generation' in ui,'native modal and exact visit checks')
-ok('private void closeModal() {\n        cancelPermissionRead();' in ui and 'source.cancelPermissions(ticket)' in ui,'cancel query on dismiss')
+close=ui[ui.index('private void closeModal()'):ui.index('private void endVisit(')]
+ok('cancelPermissionRead();' in close and 'source.cancelPermissions(ticket)' in ui,'cancel query on dismiss')
 print('GECKO_PERMISSION_WIRING_PASS checks=%d access=READ_ONLY engine=NOT_RUN' % n)

@@ -104,12 +104,20 @@ final class DownloadStore {
         }
     }
 
-    void export(Item item, OutputStream out, BooleanSupplier local) throws IOException {
+    private Path checkedExport(Item item, BooleanSupplier local) throws IOException {
         if (item == null || !lease.entry.id.equals(item.owner) || !registry.current(lease)
                 || !local.getAsBoolean() || !ready(false)) throw new IOException("expired selection");
         Path file = dir.resolve(item.key);
         Item now = inspect(file);
         if (now.size != item.size || now.time != item.time) throw new IOException("modified");
+        return file;
+    }
+
+    /** Validate the source before a separately user-confirmed destination is opened. */
+    void verifyExport(Item item, BooleanSupplier local) throws IOException { checkedExport(item, local); }
+
+    void export(Item item, OutputStream out, BooleanSupplier local) throws IOException {
+        Path file = checkedExport(item, local); // repeat after the destination has been opened
         try (InputStream in = Files.newInputStream(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
             WebPolicy.copy(in, out, item.size, () -> local.getAsBoolean() && registry.current(lease));
         }

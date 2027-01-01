@@ -4,6 +4,7 @@ host	app/omnipaws/browser/DeviceTranslation.class
 host	app/omnipaws/browser/DownloadStore$Item.class
 host	app/omnipaws/browser/DownloadStore.class
 host	app/omnipaws/browser/EmailNote.class
+host	app/omnipaws/browser/ExportOutcome.class
 backend,host	app/omnipaws/browser/GeckoBrowserBackend$1.class
 backend,host	app/omnipaws/browser/GeckoBrowserBackend$2.class
 backend,host	app/omnipaws/browser/GeckoBrowserBackend$3.class
@@ -32,6 +33,12 @@ probe	app/omnipaws/browser/GeckoCompileProbe$6.class
 probe	app/omnipaws/browser/GeckoCompileProbe.class
 backend,host	app/omnipaws/browser/GeckoDownloadGate$Offer.class
 backend,host	app/omnipaws/browser/GeckoDownloadGate.class
+host	app/omnipaws/browser/GeckoExportPlan$Phase.class
+host	app/omnipaws/browser/GeckoExportPlan$Ticket.class
+host	app/omnipaws/browser/GeckoExportPlan.class
+host	app/omnipaws/browser/GeckoFileExport$Destination.class
+host	app/omnipaws/browser/GeckoFileExport.class
+host	app/omnipaws/browser/GeckoHostActivity$1.class
 host	app/omnipaws/browser/GeckoHostActivity$NoteAction.class
 host	app/omnipaws/browser/GeckoHostActivity.class
 host	app/omnipaws/browser/GeckoHostLifecycle$Visit.class

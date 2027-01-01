@@ -37,6 +37,13 @@ final class GeckoHostLifecycle {
         return current;
     }
 
+    // File processing after the browser has actually closed. This cannot replace any active lease.
+    synchronized Visit enterFile(Spaces.Entry entry) throws IOException {
+        if (!maySelect() || entry == null) throw new IOException("not ready for file-only selection");
+        current = new Visit(registry.activateIfIdle(entry));
+        return current;
+    }
+
     // Lock-free local predicate: safe inside Spaces.whileActive. Never acquire this
     // monitor or reenter registry while the cross-process lease lock is held.
     boolean locallyCurrent(Visit visit) { return foreground() && visit != null && visit == current; }

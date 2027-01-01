@@ -27,7 +27,7 @@ verify(open_space.index('closeLobby();') < open_space.index('life.enter(entry)')
 end_visit = host[host.index('private void endVisit('):]
 verify(end_visit.index('life.beginClose()') < end_visit.index('closeLobby();') < end_visit.index('old.close()'), 'revoke lobby and visit before engine cleanup')
 verify('endVisit(false, true, false)' in region('protected void onPause()', 'protected void onDestroy('), 'pause closes native hall')
-verify('if (!top) endVisit(false, true, false);' in host, 'lost top ownership closes native hall')
+verify('if (!top) { pauseExport(); endVisit(false, true, false); }' in host, 'lost top ownership closes native hall')
 verify('endVisit(false, true, false)' in region('protected void onDestroy()', 'public void onBackPressed('), 'destroy closes native hall')
 verify(lobby.index('gate.close();') < lobby.index('ledger.pause();') < lobby.index('closeDialog(shown);'), 'invalidate before dismissing panels')
 verify('Ledger.lobbySnapshot(list)' in lobby and 'Ledger.prioritizeLobbyGroup(rows, now)' in lobby, 'reuse archived filtering and valid local sort')

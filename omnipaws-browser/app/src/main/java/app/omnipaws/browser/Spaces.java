@@ -226,12 +226,24 @@ final class Spaces {
         return locked(s -> {
             if (previous != null && (s.active == null || !s.active.ticket.equals(previous.ticket) ||
                     !s.active.entry.same(previous.entry))) throw new IOException("expired selection");
-            if (!entry.same(s.at(entry.slot))) throw new IOException("registration changed");
-            if (readCard(s.at(entry.slot), null).hidden) throw new IOException("archived");
-            s.active = new Lease(s.at(entry.slot), fresh());
-            commit(s);
-            return s.active;
+            return activateRegistered(s, entry);
         });
+    }
+
+    /** Exclusive local-file selection may never take ownership away from a live browser. */
+    Lease activateIfIdle(Entry entry) throws IOException {
+        return locked(s -> {
+            if (s.active != null) throw new IOException("selection already active");
+            return activateRegistered(s, entry);
+        });
+    }
+
+    private Lease activateRegistered(State s, Entry entry) throws IOException {
+        if (!entry.same(s.at(entry.slot))) throw new IOException("registration changed");
+        if (readCard(s.at(entry.slot), null).hidden) throw new IOException("archived");
+        s.active = new Lease(s.at(entry.slot), fresh());
+        commit(s);
+        return s.active;
     }
 
     Lease active(int slot) throws IOException {
