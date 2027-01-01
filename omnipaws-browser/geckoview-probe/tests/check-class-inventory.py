@@ -6,7 +6,7 @@ from pathlib import Path
 
 g = runpy.run_path(str(Path(__file__).resolve().parents[1] / "check-classes.py"))
 controls = 0
-for stage, count in (("probe", 19), ("backend", 31), ("host", 51)):
+for stage, count in (("probe", 19), ("backend", 31), ("host", 62)):
     expected = g['expected_classes'](stage)
     assert len(expected) == count and "app/omnipaws/browser/Spaces$Card.class" in expected
     assert "app/omnipaws/browser/Spaces$DiskRead.class" in expected

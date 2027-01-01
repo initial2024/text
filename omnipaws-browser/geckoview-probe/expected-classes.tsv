@@ -32,6 +32,9 @@ host	app/omnipaws/browser/GeckoHostActivity$NoteAction.class
 host	app/omnipaws/browser/GeckoHostActivity.class
 host	app/omnipaws/browser/GeckoHostLifecycle$Visit.class
 host	app/omnipaws/browser/GeckoHostLifecycle.class
+host	app/omnipaws/browser/GeckoLobby$1.class
+host	app/omnipaws/browser/GeckoLobby.class
+host	app/omnipaws/browser/GeckoLobbyGate.class
 host	app/omnipaws/browser/GeckoManualTranslationPanel$1.class
 host	app/omnipaws/browser/GeckoManualTranslationPanel.class
 probe,backend,host	app/omnipaws/browser/GeckoProbeOwnership$Ticket.class
@@ -44,7 +47,15 @@ host	app/omnipaws/browser/GeckoRouteGate.class
 host	app/omnipaws/browser/GeckoRoutePreferences.class
 host	app/omnipaws/browser/GeckoTranslationRequests$Request.class
 host	app/omnipaws/browser/GeckoTranslationRequests.class
+host	app/omnipaws/browser/Ledger$Quota.class
+host	app/omnipaws/browser/Ledger$Row.class
+host	app/omnipaws/browser/Ledger$State.class
+host	app/omnipaws/browser/Ledger.class
+host	app/omnipaws/browser/LedgerPanel$Commit.class
+host	app/omnipaws/browser/LedgerPanel.class
 host	app/omnipaws/browser/LocalTools.class
+host	app/omnipaws/browser/PlatformGroup$Display.class
+host	app/omnipaws/browser/PlatformGroup.class
 probe,backend,host	app/omnipaws/browser/Spaces$Card.class
 probe,backend,host	app/omnipaws/browser/Spaces$DiskRead.class
 probe,backend,host	app/omnipaws/browser/Spaces$Entry.class

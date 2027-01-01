@@ -20,7 +20,6 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
-import java.util.List;
 import java.util.function.Consumer;
 import javax.crypto.SecretKey;
 import org.mozilla.geckoview.GeckoView;
@@ -45,6 +44,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private GeckoRouteGate route;
     private volatile GeckoRouteGate.Permit routePermit;
     private GeckoBrowserBackend backend;
+    private GeckoLobby lobby;
     private boolean opening, openingClosed, closing;
     private FrameLayout viewport;
     private EditText address;
@@ -144,8 +144,15 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         ui.secure(root);
     }
 
+    private void closeLobby() {
+        GeckoLobby old = lobby;
+        lobby = null;
+        if (old != null) old.close();
+    }
+
     private void renderHall() {
         if (life == null || life.visit() != null || closing) return;
+        closeLobby();
         LinearLayout root = ui.box(false, 0);
         secureRoot(root);
         ScrollView scroll = new ScrollView(this);
@@ -160,30 +167,12 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             return;
         }
         renderRouteStatus(cards);
-        final List<Spaces.Entry> entries;
-        try { entries = spaces.list(); }
-        catch (IOException | RuntimeException unavailable) {
-            ui.add(cards, ui.text("本机登记不可用，未打开浏览空间。", 16, ui.ink, true), 16);
-            ui.add(cards, ui.button("重新检查", true, v -> renderHall()), 12);
-            return;
-        }
-        ui.add(cards, ui.text("空间 " + entries.size() + " / " + Spaces.LIMIT, 14, ui.teal, true), 14);
-        for (Spaces.Entry entry : entries) {
-            LinearLayout row = ui.box(true, 8);
-            row.setBackground(ui.shape(ui.surface, 14));
-            TextView name = ui.text("账号 " + entry.slot + " · " + entry.name, 15, ui.ink, true);
-            name.setMaxLines(2);
-            name.setEllipsize(TextUtils.TruncateAt.END);
-            ui.share(row, name, 0);
-            Button enter = ui.button("进入", true, v -> openSpace(entry));
-            enter.setContentDescription("手动进入账号 " + entry.slot);
-            enter.setEnabled(route != null && route.directAllowed());
-            row.addView(enter);
-            ui.add(cards, row, 8);
-        }
-        if (entries.size() < Spaces.LIMIT)
-            ui.add(cards, ui.button("＋ 新建空间", false, v -> createSpace()), 12);
-        ui.add(cards, ui.text("本版本入口尚未通过设备验收。仅提供基础浏览和本地工具，其他功能等待迁移。", 13, ui.muted, false), 16);
+        lobby = new GeckoLobby(ui, spaces, cards,
+                () -> life.maySelect() && !closing && !isFinishing() && modal == null,
+                () -> route != null && route.directAllowed(), this::openSpace);
+        ui.add(cards, ui.text("独立 Gecko 宿主未通过真机验收。基础浏览与本地工具可继续验证，其它功能保持不可用。", 13, ui.muted, false), 16);
+        root.setFocusableInTouchMode(true);
+        root.requestFocus();
     }
 
     private void renderRouteStatus(LinearLayout cards) {
@@ -236,44 +225,18 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         });
     }
 
-    private void createSpace() {
-        if (!life.maySelect() || modal != null || !hasWindowFocus()) return;
-        LinearLayout body = ui.box(false, 16);
-        EditText input = ui.field("空间别名，不填写敏感信息");
-        input.setSingleLine(true);
-        ui.add(body, input, 0);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("新建空间").setView(body)
-                .setPositiveButton("创建", null).setNegativeButton("取消", null).create();
-        noteDraft = input;
-        showModal(dialog, body);
-        Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        confirm.setFilterTouchesWhenObscured(true);
-        confirm.setOnClickListener(v -> {
-            if (modal != dialog || !dialog.isShowing() || !life.maySelect()) return;
-            try {
-                spaces.create(input.getText().toString());
-                closeModal();
-                renderHall();
-            } catch (IllegalArgumentException invalid) {
-                input.setError("请输入不重复的名称，最多24字符");
-            } catch (IOException | RuntimeException unavailable) {
-                closeModal();
-                ui.notice("无法确认登记，请重新检查");
-                renderHall();
-            }
-        });
-    }
-
     private void openSpace(Spaces.Entry entry) {
         if (!life.maySelect() || modal != null || !hasWindowFocus() || route == null) return;
         GeckoRouteGate.Permit chosenPermit = route.permit();
         if (!route.allows(chosenPermit)) return;
+        closeLobby();
         routePermit = chosenPermit;
         final GeckoHostLifecycle.Visit visit;
         try { visit = life.enter(entry); }
         catch (IOException | RuntimeException unavailable) {
             routePermit = null;
             ui.notice("未能确认当前空间");
+            renderHall();
             return;
         }
         opening = true;
@@ -740,6 +703,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         closing = true;
         boolean closed = clean;
         try {
+            try { closeLobby(); } catch (RuntimeException unavailable) { closed = false; }
             try { closeModal(); } catch (RuntimeException unavailable) { closed = false; }
             GeckoBrowserBackend old = backend;
             backend = null;

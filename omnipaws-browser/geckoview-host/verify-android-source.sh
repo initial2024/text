@@ -25,7 +25,7 @@ export ANDROID_USER_HOME="$tmp/android-user"
 mkdir -p "$ANDROID_USER_HOME" "$tmp/probe/src/main/java/app/omnipaws/browser"
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$tmp/local.properties"
 app="$root/app/src/main/java/app/omnipaws/browser"
-cp "$app"/{Spaces,WebPolicy,Ui,ClockPanel,LocalTools,EmailNote,VaultKey,DeviceTranslation}.java \
+cp "$app"/{Spaces,WebPolicy,Ui,ClockPanel,LocalTools,EmailNote,VaultKey,DeviceTranslation,PlatformGroup,Ledger,LedgerPanel}.java \
    "$root/geckoview-probe/src/GeckoProbeOwnership.java" \
    "$root/geckoview-backend/src/"*.java "$root/geckoview-host/src/"*.java \
    "$tmp/probe/src/main/java/app/omnipaws/browser/"
