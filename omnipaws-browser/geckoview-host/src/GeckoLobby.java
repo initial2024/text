@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.WindowManager;
+import android.view.Gravity;
 import android.widget.*;
 import java.io.IOException;
 import java.util.*;
@@ -128,6 +129,8 @@ final class GeckoLobby {
                 else if (opened) expanded.remove(category); else expanded.add(category);
                 renderGroups();
             });
+            toggle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            toggle.setPadding(ui.dp(12),ui.dp(6),ui.dp(12),ui.dp(6));
             ui.add(box, toggle, 0);
         }
         if (opened) {

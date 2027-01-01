@@ -50,6 +50,9 @@ host	app/omnipaws/browser/GeckoHostActivity$NoteAction.class
 host	app/omnipaws/browser/GeckoHostActivity.class
 host	app/omnipaws/browser/GeckoHostLifecycle$Visit.class
 host	app/omnipaws/browser/GeckoHostLifecycle.class
+backend,host	app/omnipaws/browser/GeckoLoadFeedback$Display.class
+backend,host	app/omnipaws/browser/GeckoLoadFeedback$Phase.class
+backend,host	app/omnipaws/browser/GeckoLoadFeedback.class
 host	app/omnipaws/browser/GeckoLobby$1.class
 host	app/omnipaws/browser/GeckoLobby.class
 host	app/omnipaws/browser/GeckoLobbyGate.class
@@ -70,6 +73,8 @@ host	app/omnipaws/browser/GeckoRouteGate$Permit.class
 host	app/omnipaws/browser/GeckoRouteGate$Store.class
 host	app/omnipaws/browser/GeckoRouteGate.class
 host	app/omnipaws/browser/GeckoRoutePreferences.class
+host	app/omnipaws/browser/GeckoToolGate$Ticket.class
+host	app/omnipaws/browser/GeckoToolGate.class
 host	app/omnipaws/browser/GeckoTranslationRequests$Request.class
 host	app/omnipaws/browser/GeckoTranslationRequests.class
 host	app/omnipaws/browser/Ledger$Quota.class

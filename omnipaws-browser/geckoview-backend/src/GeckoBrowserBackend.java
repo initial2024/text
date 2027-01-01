@@ -248,7 +248,7 @@ final class GeckoBrowserBackend {
                     approved && live(request.binding, request.session));
         } catch (RuntimeException failure) { state.discard(request.question); }
         if (allow && !live(request.binding, request.session)) {
-            state.stop(request.binding, request.session);
+            state.cancelled(request.binding, request.session);
             allow = false;
         }
         // Never complete a navigation result with null or with an exception as the policy answer.
@@ -385,7 +385,7 @@ final class GeckoBrowserBackend {
                     if (decision == GeckoBrowserState.Decision.CONFIRM) return askNavigation(chosen, observed);
                     if (decision == GeckoBrowserState.Decision.ALLOW) {
                         if (live(chosen, observed)) return GeckoResult.fromValue(AllowOrDeny.ALLOW);
-                        state.stop(chosen, observed);
+                        state.cancelled(chosen, observed);
                     }
                 } catch (RuntimeException failure) { /* fail closed */ }
                 return deny();
@@ -407,7 +407,7 @@ final class GeckoBrowserBackend {
             @Override public GeckoResult<String> onLoadError(GeckoSession observed, String uri, WebRequestError error) {
                 if (live(chosen, observed)) {
                     cancelWaiting();
-                    state.stop(chosen, observed);
+                    state.loadError(chosen, observed, uri);
                     publish(chosen, observed);
                     if (live(chosen, observed)) {
                         try { host.onLoadError(WebPolicy.origin(uri)); } catch (RuntimeException ignored) {}

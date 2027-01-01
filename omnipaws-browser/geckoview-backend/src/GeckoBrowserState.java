@@ -72,9 +72,11 @@ final class GeckoBrowserState {
         final String location; // only top-level onLocationChange, never a submitted address
         final boolean loading, back, forward;
         final int progress;
+        final GeckoLoadFeedback.Display loadDisplay;
         final Boolean lastPageStopSuccess; // advisory signal, not a verified commit for this URL
         private Snapshot(int slot, long generation, String location, boolean loading,
-                         boolean back, boolean forward, int progress, Boolean lastPageStopSuccess) {
+                         boolean back, boolean forward, int progress, Boolean lastPageStopSuccess,
+                         GeckoLoadFeedback.Display loadDisplay) {
             this.slot = slot;
             this.generation = generation;
             this.location = location;
@@ -82,6 +84,7 @@ final class GeckoBrowserState {
             this.back = back;
             this.forward = forward;
             this.progress = progress;
+            this.loadDisplay = loadDisplay;
             this.lastPageStopSuccess = lastPageStopSuccess;
         }
     }
@@ -93,6 +96,7 @@ final class GeckoBrowserState {
     }
 
     private final GeckoProbeOwnership ownership;
+    private final GeckoLoadFeedback feedback = new GeckoLoadFeedback();
     private final GeckoDownloadGate downloads = new GeckoDownloadGate();
     private GeckoPermissionSnapshot.Ticket permissionQuery;
     private Binding active;
@@ -141,6 +145,7 @@ final class GeckoBrowserState {
         command = null;
         question = null;
         redirectChain = loading = pageStarted = backHint = forwardHint = false;
+        feedback.reset();
         progress = 0;
         lastPageStopSuccess = null;
     }
@@ -157,6 +162,7 @@ final class GeckoBrowserState {
     }
 
     private void stageCommand(String target, boolean direct) {
+        feedback.submitted(target);
         invalidateDocument();
         command = new Command(target, direct);
         approvedTarget = null;
@@ -194,7 +200,8 @@ final class GeckoBrowserState {
         return location;
     }
 
-    private void accept(String target, boolean userChain) {
+    private void accept(String target, boolean userChain, boolean continuation) {
+        feedback.accepted(target,continuation);
         invalidateDocument();
         approvedTarget = target;
         command = null;
@@ -214,21 +221,21 @@ final class GeckoBrowserState {
         question = null; // at most one outstanding native navigation confirmation
         if (command != null) {
             if (command.target.equals(target) && command.direct == direct) {
-                accept(target, true);
+                accept(target, true, true);
                 return Decision.ALLOW;
             }
             // A history/user-load command cannot authorize a different URL via a stale gesture.
             return Decision.DENY;
         }
         if (direct) return Decision.DENY;
-        if (gesture && location != null) { accept(target, true); return Decision.ALLOW; }
+        if (gesture && location != null) { accept(target, true, false); return Decision.ALLOW; }
         if (redirect && redirectChain && approvedTarget != null) {
-            accept(target, true);
+            accept(target, true, true);
             return Decision.ALLOW;
         }
         if (location != null && WebPolicy.sameOrigin(location, target)) {
             // A script-initiated same-origin load does not itself authorize cross-origin redirects.
-            accept(target, false);
+            accept(target, false, false);
             return Decision.ALLOW;
         }
         if (location == null) return Decision.DENY;
@@ -246,7 +253,7 @@ final class GeckoBrowserState {
         question = null;
         if (!approved || !live(request.binding, session) || request.generation != generation ||
                 !request.source.equals(location)) return false;
-        accept(request.target, true);
+        accept(request.target, true, false);
         return true;
     }
 
@@ -275,9 +282,10 @@ final class GeckoBrowserState {
         if (!expected && !approved && !within) return Observation.REJECT;
         // Some explicit history/fragment navigation events do not call NavigationDelegate first.
         // Accept only the exact previously requested command in that case.
-        if (expected) accept(target, true);
+        if (expected) accept(target, true, true);
         if (start || !target.equals(location)) invalidateDocument();
         if (start) {
+            feedback.started(target);
             pageStarted = true;
             loading = true;
             progress = 0;
@@ -289,6 +297,7 @@ final class GeckoBrowserState {
                 // Same-document history/hash updates may report a location without page-start/stop.
                 // End an unstarted same-origin transition conservatively; a subsequent real start
                 // may still report progress, but cannot silently inherit a new cross-origin chain.
+                feedback.locationOnly();
                 loading = false;
                 approvedTarget = null;
                 redirectChain = false;
@@ -307,6 +316,7 @@ final class GeckoBrowserState {
 
     synchronized void pageStop(Binding binding, Object session, boolean success) {
         if (!live(binding, session) || command != null) return;
+        feedback.ended(success, loading && pageStarted);
         invalidateDocument();
         loading = pageStarted = false;
         redirectChain = false;
@@ -315,11 +325,31 @@ final class GeckoBrowserState {
     }
 
     synchronized void progress(Binding binding, Object session, int value) {
-        if (live(binding, session) && value >= 0 && value <= 100) progress = value;
+        if (live(binding, session) && value >= 0 && value <= 100) {
+            progress = value;
+            feedback.progress(value);
+        }
     }
 
     synchronized void stop(Binding binding, Object session) {
         if (!live(binding, session)) return;
+        feedback.stopped();
+        clearLoading();
+    }
+
+    synchronized void cancelled(Binding binding,Object session) {
+        if(!live(binding,session))return;
+        feedback.cancelled();
+        clearLoading();
+    }
+
+    synchronized void loadError(Binding binding, Object session, String reported) {
+        if (!live(binding, session)) return;
+        feedback.error(https(reported));
+        clearLoading();
+    }
+
+    private void clearLoading() {
         invalidateDocument();
         command = null;
         approvedTarget = null;
@@ -357,7 +387,7 @@ final class GeckoBrowserState {
         if (!live(binding, session)) return null;
         return new Snapshot(binding.slot, generation, location, loading,
                 backHint && hasHistory(historyBack), forwardHint && hasHistory(historyForward),
-                progress, lastPageStopSuccess);
+                progress, lastPageStopSuccess, feedback.display());
     }
 
     // Notices only: no grant path until device origin/commit and Gecko permission persistence are verified.

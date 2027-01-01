@@ -22,6 +22,6 @@ ok(begin.index('life.enter(entry)')<begin.index('new GeckoHomePage.Attempt(visit
 ok('used=true; // no retry' in homes and 'observed!=visit' in homes and 'enabled && routeAndLease && attached && initialNavigation' in homes,'one exact consumption')
 ok('PlatformGroup.parse(spaces.category(visit.lease))' in host and 'lastGeneration==snapshot.generation' in host and 'snapshot.slot==visit.lease.entry.slot' in host,'current lease classification and initialized engine state')
 ok('ready && snapshot.location==null && !snapshot.loading' in host and 'groupFor(visit)!=category || !current(visit) || !source.loadUserAddress(target)' in host,'auto only fresh blank initialized same category')
-ok('category.label+" 官网 · 账号 "' in host and 'manualPlatformHome(visit,category)' in host,'manual known-platform entry in actual browser')
+ok('category.label+" 官网"' in host and '"账号 "+visit.lease.entry.slot+" · 工具"' in host and 'manualPlatformHome(visit,category)' in host,'manual known-platform entry in actual browser')
 ok('GeckoHomePage.manual(expected,groupFor(visit),current(visit)' in host and 'if(!source.loadUserAddress(target)' in host,'manual exact space and normal gated navigation')
 print('GECKO_PLATFORM_HOME_WIRING_PASS checks=%d engine=NOT_RUN network=NONE' % n)

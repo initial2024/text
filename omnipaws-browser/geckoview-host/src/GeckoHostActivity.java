@@ -8,6 +8,10 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.view.Gravity;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
@@ -59,6 +63,8 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private LinearLayout routeStatusBox;
     private TextView entryFeedbackView;
     private String lastEntryFeedback;
+    private final GeckoToolGate toolHandoff = new GeckoToolGate();
+    private Runnable toolHandoffTimeout;
     private GeckoEntryState.Startup startupStage = GeckoEntryState.Startup.HOST;
     private GeckoPrivateDownload pendingDownload;
     private Runnable downloadTimeout;
@@ -71,7 +77,6 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private boolean opening, openingClosed, closing;
     private FrameLayout viewport;
     private EditText address;
-    private LinearLayout tools;
     private Button fold, back, forward, reload, stop;
     private TextView reported, status;
     private ProgressBar progress;
@@ -192,8 +197,17 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
         LinearLayout cards = ui.box(false, 16);
         scroll.addView(cards);
-        ui.add(cards, ui.text("OmniPaws · GeckoView", 22, ui.teal, true), 8);
-        ui.add(cards, ui.text("手动选择本机空间；不会迁移或读取旧版账号。", 14, ui.muted, false), 8);
+        LinearLayout brand=ui.box(true,0);
+        int icon=getApplicationInfo().icon;
+        if(icon!=0){
+            ImageView mark=new ImageView(this);mark.setImageResource(icon);mark.setContentDescription("OmniPaws");
+            brand.addView(mark,new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));
+        }
+        LinearLayout brandText=ui.box(false,0);
+        ui.add(brandText,ui.text("OmniPaws",22,ui.ink,true),0);
+        ui.add(brandText,ui.text("Firefox · GeckoView",13,ui.teal,true),0);
+        ui.share(brand,brandText,10);ui.add(cards,brand,10);
+        ui.add(cards, ui.text("本机独立空间 · 手动选择 · 不读取旧版账号", 13, ui.muted, false), 6);
         entryFeedbackView = ui.text(lastEntryFeedback == null ?
                 (route != null && route.directAllowed() ? "普通浏览已确认，可以选择空间点进入。" :
                 "首次使用：先确认普通网页连接，然后点击进入。不会自动联网或登录。") : lastEntryFeedback,
@@ -214,7 +228,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         lobby = new GeckoLobby(ui, spaces, cards, platformHomes,
                 () -> life.maySelect() && !closing && !isFinishing() && modal == null,
                 () -> route != null && route.directAllowed(), this::openSpace);
-        ui.add(cards, ui.text("独立 Gecko 宿主未通过真机验收。基础浏览与本地工具可继续验证，其它功能保持不可用。", 13, ui.muted, false), 16);
+        ui.add(cards, ui.text("基础浏览与本机工具已提供验收。完整设备隔离和未接入功能仍需逐项验证。", 13, ui.muted, false), 16);
         root.setFocusableInTouchMode(true);
         root.requestFocus();
     }
@@ -241,7 +255,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             return;
         }
         if (route.directAllowed()) {
-            ui.add(cards, ui.text("已确认普通浏览（无应用内代理）。点击进入后还需手动打开网址。", 14, ui.ink, true), 6);
+            ui.add(cards, ui.text("普通连接已确认 · 无应用内代理", 14, ui.ink, true), 6);
             ui.add(cards, ui.button("要求代理并暂停网页", false, v -> requireProxy(null)), 8);
         } else {
             String label = route.mode() == GeckoRouteGate.Mode.PROXY_REQUIRED ?
@@ -383,35 +397,114 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         if(!source.loadUserAddress(target) && current(visit)) ui.notice("未能提交平台官网，不会自动重试");
     }
 
+    // Preserve theme contrast and 48dp touch targets, including disabled action state.
+    private Button compactAction(String label,View.OnClickListener listener) {
+        Button b=ui.button(label,false,listener);
+        b.setMinWidth(ui.dp(48));b.setMinimumWidth(ui.dp(48));b.setMinHeight(ui.dp(48));
+        b.setPadding(ui.dp(7),ui.dp(4),ui.dp(7),ui.dp(4));
+        b.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[0]},
+                new int[]{ui.muted,ui.teal}));
+        StateListDrawable background=new StateListDrawable();
+        background.addState(new int[]{-android.R.attr.state_enabled},ui.shape(ui.bg,11));
+        background.addState(new int[0],new RippleDrawable(ColorStateList.valueOf((ui.teal&0xffffff)|0x30000000),
+                ui.shape(ui.surface,11),null));
+        b.setBackground(background);
+        return b;
+    }
+
+    private void toolButton(LinearLayout row,AlertDialog dialog,GeckoHostLifecycle.Visit visit,
+                            String label,Runnable action,int gap) {
+        ui.share(row,ui.button(label,false,v -> handoffTool(dialog,visit,action)),gap);
+    }
+    private void showToolMenu(GeckoHostLifecycle.Visit visit) {
+        if(!free(visit) || backend==null || lastGeneration<0)return;
+        LinearLayout body=ui.box(false,16);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("账号 "+visit.lease.entry.slot+" · 工具")
+                .setView(scroll).setPositiveButton("关闭",null).create();
+        ui.add(body,ui.text("浏览与文件",14,ui.teal,true),4);
+        LinearLayout row=ui.box(true,0);
+        PlatformGroup category=groupFor(visit);
+        if(GeckoHomePage.fixed(category)!=null)
+            toolButton(row,dialog,visit,category.label+" 官网",()->manualPlatformHome(visit,category),0);
+        toolButton(row,dialog,visit,"手动翻译",()->translate(visit),row.getChildCount()==0?0:8);
+        ui.add(body,row,8);
+        row=ui.box(true,0);
+        toolButton(row,dialog,visit,"私有下载 / 导出",()->showDownloads(visit),0);
+        toolButton(row,dialog,visit,"本站权限（只读）",()->showPermissionSnapshot(visit),8);
+        ui.add(body,row,8);
+        ui.add(body,ui.text("本机资料与连接",14,ui.teal,true),8);
+        row=ui.box(true,0);
+        toolButton(row,dialog,visit,"邮箱备注",()->showNotes(visit),0);
+        toolButton(row,dialog,visit,"时区换算",()->clock(visit),8);
+        ui.add(body,row,8);
+        row=ui.box(true,0);
+        toolButton(row,dialog,visit,"暂停网页连接",()->requireProxy(visit),0);
+        toolButton(row,dialog,visit,"功能状态",()->unsupported(visit),8);
+        ui.add(body,row,8);
+        showModal(dialog,body);
+    }
+
+    private void handoffTool(AlertDialog dialog,GeckoHostLifecycle.Visit visit,Runnable action) {
+        if(!ownsModal(dialog,visit) || backend==null || lastGeneration<0)return;
+        GeckoBrowserBackend source=backend;
+        long generation=lastGeneration;
+        closeModal();
+        if(!current(visit) || backend!=source || lastGeneration!=generation)return;
+        GeckoToolGate.Ticket ticket=toolHandoff.stage(visit,source,generation,toolEpoch,action);
+        if(ticket==null)return;
+        toolHandoffTimeout=() -> {
+            if(toolHandoff.current()==ticket){
+                cancelToolHandoff();
+                if(current(visit))ui.notice("界面尚未恢复焦点，未打开工具，请重试。");
+            }
+        };
+        if(!main.postDelayed(toolHandoffTimeout,2000L) || !main.post(this::drainToolHandoff))
+            cancelToolHandoff();
+    }
+    private void cancelToolHandoff() {
+        toolHandoff.cancel();
+        if(toolHandoffTimeout!=null)main.removeCallbacks(toolHandoffTimeout);
+        toolHandoffTimeout=null;
+    }
+    private void drainToolHandoff() {
+        GeckoToolGate.Ticket ticket=toolHandoff.current();
+        if(ticket==null)return;
+        GeckoHostLifecycle.Visit visit=life==null?null:life.visit();
+        Runnable action=toolHandoff.take(ticket,visit,backend,lastGeneration,toolEpoch,
+                current(visit),modal==null,hasWindowFocus());
+        if(toolHandoff.current()==null && toolHandoffTimeout!=null){
+            main.removeCallbacks(toolHandoffTimeout);toolHandoffTimeout=null;
+        }
+        if(action!=null && free(visit)) action.run();
+    }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if(focused)drainToolHandoff();
+    }
+
     private void renderBrowser(GeckoHostLifecycle.Visit visit) {
         lastGeneration = -1L;
         lastLocation = null;
         permissionNoticeShown = false;
         LinearLayout root = ui.box(false, 0);
         LinearLayout accountRow = ui.box(true, 4);
-        Button account = ui.flat("账号 " + visit.lease.entry.slot, v -> {
+        Button account = compactAction("账号 " + visit.lease.entry.slot, v -> {
             if (current(visit)) endVisit(false, true, true);
         });
         account.setContentDescription("账号 " + visit.lease.entry.slot + "，关闭本空间返回选择");
         accountRow.addView(account);
-        TextView alias = ui.text(visit.lease.entry.name, 14, ui.muted, false);
+        LinearLayout identity=ui.box(false,0);
+        TextView alias = ui.text(visit.lease.entry.name, 14, ui.ink, true);
         alias.setSingleLine(true);
         alias.setEllipsize(TextUtils.TruncateAt.END);
-        ui.share(accountRow, alias, 4);
-        fold = ui.flat("工具 ▾", v -> {
-            if (!free(visit)) return;
-            boolean show = tools.getVisibility() != View.VISIBLE;
-            tools.setVisibility(show ? View.VISIBLE : View.GONE);
-            fold.setText(show ? "工具 ▴" : "工具 ▾");
-        });
+        ui.add(identity,alias,0);
+        ui.add(identity,ui.text("普通连接 · 无代理",11,ui.muted,false),0);
+        ui.share(accountRow, identity, 4);
+        fold = compactAction("工具", v -> { if (free(visit)) showToolMenu(visit); });
+        fold.setContentDescription("打开此空间的本机工具菜单");
         accountRow.addView(fold);
         ui.add(root, accountRow, 0);
-        LinearLayout routeRow = ui.box(true, 4);
-        ui.share(routeRow, ui.text("普通网页连接 · 无代理保护", 12, ui.muted, false), 0);
-        routeRow.addView(ui.flat("要求代理并暂停", v -> {
-            if (free(visit)) requireProxy(visit);
-        }));
-        ui.add(root, routeRow, 2);
 
         LinearLayout urlRow = ui.box(true, 4);
         address = ui.field("手动输入 HTTPS 网址");
@@ -438,42 +531,31 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         ui.add(root, urlRow, 0);
 
         LinearLayout navigation = ui.box(true, 0);
-        back = ui.flat("后退", v -> runStep(visit, 0));
-        forward = ui.flat("前进", v -> runStep(visit, 1));
-        reload = ui.flat("刷新", v -> runStep(visit, 2));
-        stop = ui.flat("停止", v -> runStep(visit, 3));
+        back = compactAction("后退", v -> runStep(visit, 0));
+        forward = compactAction("前进", v -> runStep(visit, 1));
+        reload = compactAction("刷新", v -> runStep(visit, 2));
+        stop = compactAction("停止", v -> runStep(visit, 3));
         for (Button b : new Button[]{back, forward, reload, stop}) {
             b.setEnabled(false);
             ui.share(navigation, b, 0);
         }
         ui.add(root, navigation, 0);
 
-        tools = ui.box(false, 6);
-        LinearLayout local = ui.box(true, 0);
-        ui.share(local, ui.button("邮箱备注", false, v -> showNotes(visit)), 0);
-        ui.share(local, ui.button("时区换算", false, v -> clock(visit)), 8);
-        ui.add(tools, local, 0);
-        PlatformGroup category=groupFor(visit);
-        if(GeckoHomePage.fixed(category)!=null)
-            ui.add(tools,ui.button(category.label+" 官网 · 账号 "+visit.lease.entry.slot,false,
-                    v -> manualPlatformHome(visit,category)),6);
-        ui.add(tools, ui.button("手动翻译", false, v -> translate(visit)), 6);
-        ui.add(tools, ui.button("本空间私有下载", false, v -> showDownloads(visit)), 6);
-        ui.add(tools, ui.button("本站权限（只读）", false, v -> showPermissionSnapshot(visit)), 6);
-        ui.add(tools, ui.button("未接入功能说明", false, v -> unsupported(visit)), 6);
-        tools.setVisibility(View.GONE); // every space starts with folded tools
-        ui.add(root, tools, 0);
+        // Actual native tools menu does not consume webpage height.
 
         reported = ui.text("当前：尚无网页", 13, ui.teal, false);
         reported.setSingleLine(true);
         reported.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         ui.add(root, reported, 2);
-        status = ui.text("正在准备浏览器视图；请稍候。", 12, ui.muted, false);
+        status = ui.text("正在准备浏览器视图；请稍候。", 14, ui.ink, false);
         ui.add(root, status, 0);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
+        progress.setProgressTintList(ColorStateList.valueOf(ui.teal));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(ui.mint));
+        progress.setIndeterminateTintList(ColorStateList.valueOf(ui.teal));
         progress.setVisibility(View.GONE);
-        root.addView(progress, new LinearLayout.LayoutParams(-1, ui.dp(3)));
+        root.addView(progress, new LinearLayout.LayoutParams(-1, ui.dp(7)));
         viewport = new FrameLayout(this);
         root.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
         secureRoot(root);
@@ -525,11 +607,13 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         }
         String origin = WebPolicy.origin(snapshot.location);
         reported.setText(origin == null ? "当前：尚无网页" : "当前：" + origin);
-        status.setText(snapshot.loading ? "浏览引擎正在加载或等待导航" :
-                Boolean.FALSE.equals(snapshot.lastPageStopSuccess) ? "浏览引擎报告加载失败" :
-                "等待操作（加载状态不是登录验证）");
-        progress.setVisibility(snapshot.loading ? View.VISIBLE : View.GONE);
-        progress.setProgress(snapshot.progress);
+        GeckoLoadFeedback.Display loadingView=snapshot.loadDisplay;
+        status.setText(loadingView.text());
+        progress.setVisibility(loadingView.busy() ? View.VISIBLE : View.GONE);
+        if(loadingView.busy()){
+            progress.setIndeterminate(loadingView.percent==null);
+            if(loadingView.percent!=null)progress.setProgress(loadingView.percent);
+        } else progress.setIndeterminate(false);
         back.setEnabled(snapshot.back);
         forward.setEnabled(snapshot.forward);
         reload.setEnabled(!snapshot.loading && snapshot.location != null);
@@ -896,7 +980,10 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     }
 
     @Override public void onLoadError(String attemptedOrigin) {
-        if (foreground()) ui.notice("浏览引擎报告加载错误；不会改变证书验证");
+        if (!foreground() || backend==null)return;
+        GeckoBrowserState.Snapshot s=backend.snapshot();
+        if(s!=null && s.loadDisplay.phase==GeckoLoadFeedback.Phase.FAILED)
+            ui.notice("引擎报告加载失败；不会改变证书验证");
     }
 
     @Override public void onClosed(boolean clean) {
@@ -1122,6 +1209,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     }
 
     private void closeModal() {
+        cancelToolHandoff();
         boolean cancelledExportDialog=exportConfirmation!=null;
         if(cancelledExportDialog){cancelExport(true);}
         cancelPermissionRead();
@@ -1175,7 +1263,6 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
             viewport = null;
             address = null;
             reported = status = null;
-            tools = null;
             fold = back = forward = reload = stop = null;
             progress = null;
             lastGeneration = -1L;
