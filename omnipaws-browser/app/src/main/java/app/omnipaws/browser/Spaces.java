@@ -103,14 +103,34 @@ final class Spaces {
 
     Entry create(String name, String group) throws IOException {
         String value = label(name);
-        if (value == null || !validCategory(group)) throw new IllegalArgumentException("invalid presentation");
+        if (value == null) throw new IllegalArgumentException("invalid presentation");
+        return createNamed(value, group);
+    }
+
+    /** A blank UI field opts in to an atomic default name; no existing entry changes. */
+    Entry createDefault(String group) throws IOException {
+        return createNamed(null, group);
+    }
+
+    private static boolean nameTaken(State s, String value) {
+        for (Entry e : s.entries) if (e.name.equalsIgnoreCase(value)) return true;
+        return false;
+    }
+
+    private Entry createNamed(String custom, String group) throws IOException {
+        if (!validCategory(group)) throw new IllegalArgumentException("invalid presentation");
         return locked(s -> {
             if (s.entries.size() >= LIMIT) throw new IllegalStateException("full");
+            // All registered entries count, even archived or category-damaged ones.
+            // Keep the global unique-name invariant. Prefer the new immutable slot
+            // number, advancing only if an existing custom name occupies it.
+            int number = s.entries.size() + 1;
+            String value = custom;
+            if (value == null) {
+                do { value = "账号" + number++; } while (nameTaken(s, value));
+            } else if (nameTaken(s, value)) throw new IllegalArgumentException("duplicate");
             String id = fresh();
-            for (Entry e : s.entries) {
-                if (e.name.equalsIgnoreCase(value)) throw new IllegalArgumentException("duplicate");
-                if (e.id.equals(id)) throw new IOException("identity collision");
-            }
+            for (Entry old : s.entries) if (old.id.equals(id)) throw new IOException("identity collision");
             Entry e = new Entry(s.entries.size() + 1, id, value);
             s.entries.add(e);
             commit(s);

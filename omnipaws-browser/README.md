@@ -102,3 +102,7 @@ bash verify.sh
 ### 独立应用原创图标
 
 启动器与应用内标识采用同一手工编写的原生矢量猫脸/小爪印设计，背景深青绿、暖白与薄荷色；不复用旧 APK、第三方图案或生成式图片。普通及圆形启动器引用同一个标准 adaptive icon，包含主题单色层。应用最低 API 28，支持 API 26 引入的自适应图标；旧版 AOSP 会忽略不认识的单色层元素，支持该层的系统可根据用户主题显示。参见 [Android 自适应图标](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive)。矢量前景按 108dp 画布及中心安全区域设计。实际显示须由手机启动器验证；图标资源变更不涉及包名、账号、网页数据、权限或联网逻辑。
+
+## 系统快捷返回卡与默认命名
+
+参见 [UX_RETURN_CARD.md](UX_RETURN_CARD.md)。新建可留空自动命名；保留全局唯一别名、分类、原身份与数据。系统快捷返回卡只显示固定非敏感信息，并非网页实时悬浮。本机工具保留，当前 WebView 不安装旧 Gecko XPI。

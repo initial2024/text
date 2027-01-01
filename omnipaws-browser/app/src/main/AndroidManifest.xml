@@ -32,5 +32,12 @@
         <activity android:name=".BrowserActivity$Space6" android:process=":space6" android:exported="false" />
         <activity android:name=".BrowserActivity$Space7" android:process=":space7" android:exported="false" />
         <activity android:name=".BrowserActivity$Space8" android:process=":space8" android:exported="false" />
+        <activity android:name=".ReturnCardActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:showWhenLocked="false"
+            android:turnScreenOn="false"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
     </application>
 </manifest>

@@ -66,9 +66,9 @@ public final class HomeActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable value) {}
         });
-        ui.add(cards, ui.button("工具与隐私说明", false, v -> new AlertDialog.Builder(this)
+        ui.add(cards, ui.button("扩展、工具与隐私说明", false, v -> new AlertDialog.Builder(this)
                 .setTitle("进入空间后的工具")
-                .setMessage("顶部账号可切换空间，旁边可添加本机邮箱备注、显示和复制。底部『工具』包含应用内小窗、下载空间、翻译、时区换算、网站权限、本站密码和暂停新请求。临时访客暂不支持。网页文件操作需手动确认。\n\n平台分类只是本机标签，与账号实际登录身份无关。此应用不读取旧版登录，卸载会丢失本机资料。仅打开 HTTPS 网页，使用系统网络和证书验证，未启用代理、VPN 或 API 网关。相机、麦克风和大致位置需每次确认，授权使用后离开前台会关闭该页。不同空间仍属同一应用，不能防御已被攻破的系统或应用。")
+                .setMessage("顶部账号可切换空间，旁边可添加本机邮箱备注、显示和复制。底部『工具』包含应用内小窗、系统快捷返回卡、下载空间、翻译、时区换算、网站权限、本站密码和暂停新请求。临时访客暂不支持。网页文件操作需手动确认。\n\n平台分类只是本机标签，与账号实际登录身份无关。此应用不读取旧版登录，卸载会丢失本机资料。仅打开 HTTPS 网页，使用系统网络和证书验证，未启用代理、VPN 或 API 网关。相机、麦克风和大致位置需每次确认，授权使用后离开前台会关闭该页。不同空间仍属同一应用，不能防御已被攻破的系统或应用。\n\n" + getString(R.string.extension_compatibility_note))
                 .setPositiveButton("知道了", null).show()), 12);
         ui.add(cards, ui.text("空间与账号资料仅保存在本机。没有自动新建、登录、访问平台或切号。", 13, ui.muted, false), 12);
         // Do not open the keyboard on first launch; the search field is opt-in.
@@ -172,17 +172,19 @@ public final class HomeActivity extends Activity {
 
     private void create(PlatformGroup platform) {
         LinearLayout body = ui.box(false, 20);
-        EditText name = ui.field("请输入本机别名，例如个人");
+        EditText name = ui.field("自动命名（留空）／自定义名称");
         name.setSingleLine();
         ui.add(body, name, 0);
-        ui.add(body, ui.text("分类只用于本机整理。不登录网站、不自动联网。", 13, ui.muted, false), 8);
+        ui.add(body, ui.text("留空按全局可用编号自动命名，例如账号1；也可直接填写自定义名称，之后仍可改名。分类仅为本机整理。不会登录或自动联网。", 13, ui.muted, false), 8);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("新建 · " + platform.label)
                 .setView(body).setNegativeButton("取消", null).setPositiveButton("创建", null).create();
         ui.protect(dialog, body);
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
-                spaces.create(name.getText().toString(), platform.id);
+                String custom = name.getText().toString();
+                if (custom.trim().isEmpty()) spaces.createDefault(platform.id);
+                else spaces.create(custom, platform.id);
                 expanded.add(platform);
                 dialog.dismiss();
                 refresh();

@@ -67,7 +67,7 @@ public abstract class BrowserActivity extends Activity {
     private SitePanel sites;
     private ToolGuard tools;
     private VaultPanel vault;
-    private boolean foreground;
+    private boolean foreground, returningCard;
     private boolean top = android.os.Build.VERSION.SDK_INT < 29;
     private ToolGuard.Ticket selection;
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -252,7 +252,7 @@ public abstract class BrowserActivity extends Activity {
             if (interactive() && WebPolicy.origin(page()) != null) { discardAddress(); invalidatePage(); web.reload(); }
         }), 0);
         Button utility = ui.flat("工具", v -> more());
-        utility.setContentDescription("工具，含翻译、时区、密码、权限、网络、小窗和下载空间");
+        utility.setContentDescription("扩展与工具，含翻译、时区、密码、权限、网络、应用内小窗、系统快捷返回卡、下载空间");
         ui.share(controls, utility, 0);
         ui.add(root, controls, 0);
     }
@@ -329,7 +329,9 @@ public abstract class BrowserActivity extends Activity {
         if (shortcut) actions.add("打开 " + platform.label + " 首页");
         actions.add("应用内小窗 / 还原");
         actions.add("下载空间");
-        menu = new AlertDialog.Builder(this).setTitle(PlatformGroup.label(platform) + " · 账号 " + slot())
+        actions.add("跨应用快捷返回卡");
+        actions.add("扩展兼容说明");
+        menu = new AlertDialog.Builder(this).setTitle("扩展与工具 · " + PlatformGroup.label(platform) + " · 账号 " + slot())
                 .setItems(actions.toArray(new String[0]), (dialog, which) -> {
                     if (menu != dialog || !locallyForeground() || !owner() || web == null) return;
                     menu = null;
@@ -359,10 +361,58 @@ public abstract class BrowserActivity extends Activity {
                             else mini.toggle();
                             break;
                         case 8: documents.library(); break;
+                        case 9: openReturnCard(); break;
+                        case 10: extensionInfo(); break;
                         default: break;
                     }
                 }).show();
         menu.setOnDismissListener(d -> { if (menu == d) menu = null; });
+    }
+
+    private boolean enteringText() {
+        if (addressState.holding() || address.hasFocus()) return true;
+        try {
+            InputMethodManager ime = getSystemService(InputMethodManager.class);
+            // isActive(WebView) alone can be true with ordinary page focus.
+            // isAcceptingText also detects an actual input connection for a
+            // hardware keyboard; a visible soft IME is checked separately.
+            if (ime == null || ime.isActive(address) || ime.isAcceptingText()) return true;
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                WindowInsets insets = getWindow().getDecorView().getRootWindowInsets();
+                if (insets == null || insets.isVisible(WindowInsets.Type.ime())) return true;
+            }
+            return false;
+        } catch (RuntimeException unavailable) { return true; }
+    }
+
+    private void openReturnCard() {
+        if (returningCard || web == null || !gate.owns(gate.stamp(), page()) || blocked ||
+                !ReturnCardPolicy.mayOpen(ReturnCardActivity.supported(this), locallyForeground(), owner(),
+                        ReturnCardActivity.unlocked(this), enteringText(),
+                        tools.busy() || translation.busy() || notes.busy() || documents.busy() || sites.busy(),
+                        sites.sensitive())) {
+            ui.notice("请先打开网页并结束输入、授权和文件操作；设备须支持画中画");
+            return;
+        }
+        returningCard = true;
+        try {
+            // A separate native, non-web card. The existing browser receives
+            // the normal onPause/top-loss and closes or revokes its tools.
+            startActivity(ReturnCardActivity.open(this, lease));
+        } catch (RuntimeException unavailable) {
+            returningCard = false;
+            ui.notice("无法打开系统快捷返回卡");
+        }
+    }
+
+    private void extensionInfo() {
+        AlertDialog info = new AlertDialog.Builder(this).setTitle("扩展与本机工具")
+                .setMessage(getString(R.string.extension_compatibility_note))
+                .setPositiveButton("知道了", null).create();
+        info.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        menu = info;
+        info.setOnDismissListener(d -> { if (menu == d) menu = null; });
+        info.show();
     }
 
     private void cancelSelection() {
@@ -640,6 +690,7 @@ public abstract class BrowserActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        returningCard = false;
         if (web == null || !owner()) { finish(); return; }
         foreground = true;
         sites.resume();

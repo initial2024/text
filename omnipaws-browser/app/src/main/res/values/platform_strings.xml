@@ -1,3 +1,4 @@
 <resources>
     <string name="platform_space_count">本机空间 %1$d / %2$d（全部平台合计）</string>
+    <string name="extension_compatibility_note">此版本使用 Android 系统 WebView，不能安装旧 Gecko/Firefox 扩展（包括旧时区与 FoxyProxy 插件）。当前只提供本机时区换算、翻译、站点权限、本站密码、下载空间及手动登记；不改手机或网页时区，不提供代理。系统快捷返回卡由 Android 画中画提供，只显示固定提示与图标；不展示实时网页或密码，不申请跨应用悬浮权限。若设备最近任务支持分屏或自由窗口，可用系统功能；网页访问仍遵守原有前台与账号权限门禁。</string>
 </resources>

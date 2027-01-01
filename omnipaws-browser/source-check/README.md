@@ -21,3 +21,5 @@
 ## 分平台入口恢复与验证
 
 旧源码 `original-core-addon/integrated-v05/library/src/main/java/com/omnigate/integrated/AccountBrowserSlots.java`、`AccountQuickSwitchRows.java` 和 `OGPROFILE01_MULTIPLE_ISOLATED_ACCOUNTS.md` 记录五个固定平台及旧平台分组；新独立应用恢复手动分类及首页快捷入口，另保留通用组。51 项新增 JVM 断言包括五个独立真实 JVM 子进程的并发类别/改名及重启读取、原登记字节和 ID/后缀保留、过期原值拒绝、错误分类和符号链接、故障写入与创建后失败、8空间硬上限。4 项静态负向测试核对官网只由明确按钮和菜单进入原手动 HTTPS 导航门禁。最终源码 892 JVM、18 DOM、3 成本、6 API+4 导航否定控制、实际 AGP 12/12 任务、62 类、0依赖、7 清单负向控制均通过；正式严格离线 lintRelease 14/14，0 errors、3 原有 warnings。未构建 APK 或测试实际设备；不据此证明实际网络、浏览器存储隔离或代理。
+
+默认命名和系统快捷返回卡的追加源码门禁见 [UX_RETURN_CARD.md](../UX_RETURN_CARD.md)。只新增一个私有原生画中画卡片 Activity，八个网页 Activity 仍不得进入画中画。相关名称、策略、源码和实际合并清单测试均由现有入口运行。
