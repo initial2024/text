@@ -47,6 +47,9 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     private GeckoLobby lobby;
     private GeckoPrivateDownload pendingDownload;
     private Runnable downloadTimeout;
+    private GeckoPermissionSnapshot.Ticket permissionRead;
+    private GeckoBrowserBackend permissionSource;
+    private Runnable permissionReadTimeout;
     private boolean opening, openingClosed, closing;
     private FrameLayout viewport;
     private EditText address;
@@ -336,6 +339,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         ui.add(tools, local, 0);
         ui.add(tools, ui.button("手动翻译", false, v -> translate(visit)), 6);
         ui.add(tools, ui.button("本空间私有下载", false, v -> showDownloads(visit)), 6);
+        ui.add(tools, ui.button("本站权限（只读）", false, v -> showPermissionSnapshot(visit)), 6);
         ui.add(tools, ui.button("未接入功能说明", false, v -> unsupported(visit)), 6);
         tools.setVisibility(View.GONE); // every space starts with folded tools
         ui.add(root, tools, 0);
@@ -444,6 +448,56 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
         if (!current(v) || backend == null || !backend.currentPermissionNotice(notice) || permissionNoticeShown) return;
         permissionNoticeShown = true;
         ui.notice("本阶段未接入网站权限，已拒绝请求");
+    }
+
+    private void cancelPermissionRead() {
+        if(permissionReadTimeout!=null) main.removeCallbacks(permissionReadTimeout);
+        permissionReadTimeout=null;
+        GeckoPermissionSnapshot.Ticket ticket=permissionRead;
+        GeckoBrowserBackend source=permissionSource;
+        permissionRead=null;permissionSource=null;
+        if(ticket!=null && source!=null) source.cancelPermissions(ticket);
+    }
+
+    private void showPermissionSnapshot(GeckoHostLifecycle.Visit visit) {
+        if(!free(visit) || backend==null) return;
+        final GeckoBrowserBackend source=backend;
+        LinearLayout body=ui.box(false,18);
+        ui.add(body,ui.text("仅读取引擎报告的当前空间、当前来源的内容权限记录。不是授予权限，不代表状态已在真实设备上验收。本版本仍拒绝所有新的网页/系统权限请求。",13,ui.muted,false),6);
+        TextView resultText=ui.text("正在读取当前来源的本机浏览器权限…",15,ui.ink,true);
+        ui.add(body,resultText,8);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("本站权限 · 只读")
+                .setView(scroll).setPositiveButton("关闭",null).create();
+        showModal(dialog,body);
+        GeckoPermissionSnapshot.Ticket ticket=source.readPermissions(snapshot -> {
+            if(snapshot==null || permissionRead!=snapshot.ticket || permissionSource!=source ||
+                    backend!=source || !ownsModal(dialog,visit) || lastGeneration!=snapshot.ticket.generation) return;
+            cancelPermissionRead(); // query already consumed by the engine-side ticket
+            if(snapshot.entries==null) {
+                resultText.setText("权限记录的来源或空间范围未确认，未显示任何记录。");
+                return;
+            }
+            resultText.setText("会话报告来源："+snapshot.ticket.origin+
+                    (snapshot.entries.isEmpty()?"\n引擎未返回该范围的记录。":""));
+            for(GeckoPermissionSnapshot.Entry entry:snapshot.entries)
+                ui.add(body,ui.text(entry.kind.label+" · "+entry.value.label,15,ui.ink,false),6);
+            ui.add(body,ui.text("这里只读浏览器报告的内容记录，不查询或改变系统权限，不自动批准、撤销或修改保存项。",13,ui.muted,false),8);
+        });
+        if(ticket==null) {
+            resultText.setText("当前网页仍在加载、来源未确认或查询未完成；关闭后手工重试。");
+            return;
+        }
+        permissionRead=ticket;permissionSource=source;
+        permissionReadTimeout=() -> {
+            if(permissionRead!=ticket || modal!=dialog) return;
+            cancelPermissionRead();
+            if(ownsModal(dialog,visit)) resultText.setText("未能确认读取结果；没有修改权限记录。");
+        };
+        if(!main.postDelayed(permissionReadTimeout,10000L)) {
+            cancelPermissionRead();
+            resultText.setText("未能确认权限读取。");
+        }
     }
 
     private DownloadStore downloadStore(GeckoHostLifecycle.Visit visit) {
@@ -761,6 +815,7 @@ public final class GeckoHostActivity extends Activity implements GeckoBrowserBac
     }
 
     private void closeModal() {
+        cancelPermissionRead();
         cancelPendingDownload();
         toolEpoch++;
         if (route != null) route.dismissPrompt();

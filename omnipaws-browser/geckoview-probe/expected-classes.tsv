@@ -41,6 +41,12 @@ host	app/omnipaws/browser/GeckoLobby.class
 host	app/omnipaws/browser/GeckoLobbyGate.class
 host	app/omnipaws/browser/GeckoManualTranslationPanel$1.class
 host	app/omnipaws/browser/GeckoManualTranslationPanel.class
+backend,host	app/omnipaws/browser/GeckoPermissionSnapshot$Entry.class
+backend,host	app/omnipaws/browser/GeckoPermissionSnapshot$Kind.class
+backend,host	app/omnipaws/browser/GeckoPermissionSnapshot$Raw.class
+backend,host	app/omnipaws/browser/GeckoPermissionSnapshot$Ticket.class
+backend,host	app/omnipaws/browser/GeckoPermissionSnapshot$Value.class
+backend,host	app/omnipaws/browser/GeckoPermissionSnapshot.class
 host	app/omnipaws/browser/GeckoPrivateDownload.class
 probe,backend,host	app/omnipaws/browser/GeckoProbeOwnership$Ticket.class
 probe,backend,host	app/omnipaws/browser/GeckoProbeOwnership.class

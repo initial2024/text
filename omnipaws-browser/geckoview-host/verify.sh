@@ -8,7 +8,7 @@ trap 'rm -rf "$tmp"' EXIT
 app="$root/app/src/main/java/app/omnipaws/browser"
 mkdir -p "$tmp/pure" "$tmp/data" "$tmp/classes"
 javac -source 17 -target 17 -d "$tmp/pure" "$app"/{Spaces,LocalTools,WebPolicy,DownloadStore}.java \
-  "$root/geckoview-host/src/"{GeckoHostLifecycle,GeckoTranslationRequests,GeckoRouteGate,GeckoLobbyGate,GeckoPrivateDownload}.java "$root/geckoview-backend/src/"{GeckoBrowserState,GeckoDownloadGate}.java "$root/geckoview-probe/src/GeckoProbeOwnership.java" "$root/geckoview-host/tests/"{GeckoHostLifecycleChecks,GeckoTranslationChecks,GeckoRouteGateChecks,GeckoLobbyChecks,GeckoDownloadChecks}.java
+  "$root/geckoview-host/src/"{GeckoHostLifecycle,GeckoTranslationRequests,GeckoRouteGate,GeckoLobbyGate,GeckoPrivateDownload}.java "$root/geckoview-backend/src/"{GeckoBrowserState,GeckoDownloadGate,GeckoPermissionSnapshot}.java "$root/geckoview-probe/src/GeckoProbeOwnership.java" "$root/geckoview-host/tests/"{GeckoHostLifecycleChecks,GeckoTranslationChecks,GeckoRouteGateChecks,GeckoLobbyChecks,GeckoDownloadChecks}.java
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoHostLifecycleChecks "$tmp/data"
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoTranslationChecks "$tmp/data"
 java -cp "$tmp/pure" app.omnipaws.browser.GeckoRouteGateChecks
@@ -20,6 +20,7 @@ bash "$root/tests/run-ledger.sh"
 bash "$root/tests/run-files.sh"
 python3 -B "$root/geckoview-host/tests/check-lobby-wiring.py"
 python3 -B "$root/geckoview-host/tests/check-download-wiring.py"
+python3 -B "$root/geckoview-host/tests/check-permission-wiring.py"
 unzip -p "$GECKO_AAR" classes.jar > "$tmp/gecko.jar"
 python3 -B "$root/geckoview-host/tests/check-prepared-project.py"
 python3 -B "$root/geckoview-host/prepare-project.py" prepare "$tmp/project"

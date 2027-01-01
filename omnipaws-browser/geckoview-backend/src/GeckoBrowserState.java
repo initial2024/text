@@ -94,6 +94,7 @@ final class GeckoBrowserState {
 
     private final GeckoProbeOwnership ownership;
     private final GeckoDownloadGate downloads = new GeckoDownloadGate();
+    private GeckoPermissionSnapshot.Ticket permissionQuery;
     private Binding active;
     private long generation;
     private String location, approvedTarget, historyCurrent, historyBack, historyForward;
@@ -134,6 +135,7 @@ final class GeckoBrowserState {
         binding.session = null;
         active = null;
         downloads.invalidate();
+        permissionQuery=null;
         generation++;
         location = approvedTarget = historyCurrent = historyBack = historyForward = null;
         command = null;
@@ -149,6 +151,7 @@ final class GeckoBrowserState {
 
     private void invalidateDocument() {
         downloads.invalidate();
+        permissionQuery=null;
         generation++;
         question = null;
     }
@@ -358,6 +361,23 @@ final class GeckoBrowserState {
     }
 
     // Notices only: no grant path until device origin/commit and Gecko permission persistence are verified.
+    synchronized GeckoPermissionSnapshot.Ticket beginPermissions(Binding binding,Object session) {
+        if (!live(binding,session) || location==null || loading || command!=null ||
+                question!=null || permissionQuery!=null) return null;
+        permissionQuery=new GeckoPermissionSnapshot.Ticket(binding,session,generation,location,binding.contextId);
+        return permissionQuery;
+    }
+    synchronized boolean finishPermissions(GeckoPermissionSnapshot.Ticket ticket) {
+        if (ticket==null || permissionQuery!=ticket) return false;
+        permissionQuery=null; // one answer only, even if stale
+        return ticket.binding==active && live(active,ticket.session) &&
+                ticket.generation==generation && ticket.uri.equals(location) && !loading &&
+                command==null && question==null;
+    }
+    synchronized void cancelPermissions(GeckoPermissionSnapshot.Ticket ticket) {
+        if(permissionQuery==ticket) permissionQuery=null;
+    }
+
     synchronized PermissionNotice deniedPermission(Binding binding, Object session, PermissionKind kind,
                     int contentPermission, String requester, String contextId, boolean privateMode,
                     String thirdPartyOrigin) {

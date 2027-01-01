@@ -9,7 +9,7 @@ SHARED = (
     "Spaces", "WebPolicy", "Ui", "ClockPanel", "LocalTools", "EmailNote",
     "VaultKey", "DeviceTranslation", "PlatformGroup", "Ledger", "LedgerPanel", "DownloadStore",
 )
-BACKEND = ("GeckoBrowserBackend", "GeckoBrowserState", "GeckoDownloadGate")
+BACKEND = ("GeckoBrowserBackend", "GeckoBrowserState", "GeckoDownloadGate", "GeckoPermissionSnapshot")
 HOST = (
     "GeckoHostActivity", "GeckoHostLifecycle", "GeckoLobby", "GeckoLobbyGate",
     "GeckoManualTranslationPanel", "GeckoRouteGate", "GeckoRoutePreferences",
@@ -112,7 +112,7 @@ tasks.register('checkPreparedNativePolicy') {
     if (len(rows) != len(components) or {r[0] for r in rows} != components or
             any(len(r) != 7 or not re.fullmatch("[a-f0-9]{64}", r[1]) for r in rows)):
         fail("Notice record does not cover the fixed dependency graph")
-    if sum(n.endswith(".java") for n in files) != 25: fail("Unexpected Java input count")
+    if sum(n.endswith(".java") for n in files) != 26: fail("Unexpected Java input count")
     receipt = "# generated_path\tsource_path\tbytes\tsha256\n"
     receipt += "".join(f"{name}\t{origins[name]}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}\n"
                        for name, data in sorted(files.items()))
@@ -165,7 +165,7 @@ def main():
         count = (prepare if args.action == "prepare" else verify)(root, args.destination)
     except (ValueError, OSError, UnicodeError) as err:
         raise SystemExit(str(err))
-    print(f"GECKO_PREPARED_PROJECT_PASS action={args.action} files={count} java=25 resources=9 packaging=NONE")
+    print(f"GECKO_PREPARED_PROJECT_PASS action={args.action} files={count} java=26 resources=9 packaging=NONE")
 
 if __name__ == "__main__":
     main()

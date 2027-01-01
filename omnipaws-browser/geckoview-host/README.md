@@ -56,3 +56,9 @@ python3 -B geckoview-host/prepare-project.py verify /path/to/new-empty-gecko-sou
 真实 API 审计：固定162的 `FilePrompt` 只有type/mimeTypes/capture、父类title与确认Uri/Uri[]等接口，没有可靠origin/frame/contextId；现有系统选择器会触发宿主onPause撤销会话，不能为返回结果绕过此前的归属门禁。因此上传仍拒绝，外部文件导出也未启用。Android权限回调只有会话、权限字符串和callback，没有来源；ContentPermission 有uri/contextId/thirdPartyOrigin/privateMode/value，StorageController有按URI/context及privateMode的读取和setPermission接口，但目前没在实际Gecko设备证实存储权限的维度、自动缓存、授权/撤销及导航顺序，也没有为其启用新的Android权限。原全部拒绝内容/媒体/Android权限及剪贴板授权保持不变，不用地址栏代替调用来源。密码库、扩展、代理等未验收功能仍不启用。
 
 本次源集新增2个完整下载源类及既有 `DownloadStore` 共3个Java；可恢复工程25 Java、9资源、45文件，仍为完全独立宿主。初步源码层后端新增Gate/Offer两个类，宿主另新增DownloadStore/Item/GeckoPrivateDownload三个类；逐名校验完整库存（探针19、后端33、宿主67）。所有测试只使用内存字节流和新临时目录，不访问真实网站或账号；尚无 APK 或真实运行宣称。
+
+## 本站权限只读快照（候选源码）
+
+本功能仅由用户在当前空间打开“本站权限（只读）”触发 Gecko runtime 的 `StorageController.getPermissions(uri,contextId,false)`，使用真实引擎报告的当前来源与已绑定contextId。已在固定162正式制品上查得三个参数的实际IPC字段（uri、编码contextId、privateBrowsingId）以及返回 ContentPermission 对contextId的解码，真实API已编译；没有调用runtime全量权限枚举或写入接口。只有当前稳定来源、当前空间租约、同一会话和导航代次均成立，且原生对话框仍有效时显示；任何记录的来源、安全contextId、非隐私/非第三方标记、已知类型和值不一致，或重复/超限记录都会拒绝整个结果，不展示其他空间资料。结果只显示响应来源的标准origin、有限类型及引擎报告的值；不显示其它URI、principal或跨来源资料。关闭、切换、导航、后台、10秒等待超时或迟到回调均撤销查询展示，不自动重试。
+
+这不是授权/撤销、系统权限查询、真实持久隔离保证或当前实际用户已授权的证明；本版本仍拒绝全部新内容、Android、媒体、剪贴板等权限请求。官方`setPermission`包装真实IPC为无成功确认的派发，没有在Android设备证实按空间持久、撤销、重新读取及实际网页行为之前不开放此写入口。后续应用在用户自用的合成HTTPS测试站以A/B/返回A、重启、故意错context与第三方frame的正负对照核验；若结果缺失或范围不明确，安全显示“未确认”而不是伪造已保存授权。上传的FilePrompt及OS文件选择器依前述来源/租约边界仍保持拒绝。新增1个Java（6个准确类）；可恢复项目26 Java/46文件，完整宿主类清单73、后端39，仍只执行源码编译及纯合成检查。

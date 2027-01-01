@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.view.View;
 import java.io.IOException;
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.function.Consumer;
 import org.mozilla.geckoview.AllowOrDeny;
@@ -283,6 +284,74 @@ final class GeckoBrowserBackend {
     boolean currentPermissionNotice(GeckoBrowserState.PermissionNotice notice) {
         uiThread();
         return live(binding, session) && state.currentNotice(notice, session);
+    }
+
+    private static GeckoPermissionSnapshot.Kind kind(int permission) {
+        switch (permission) {
+            case GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION: return GeckoPermissionSnapshot.Kind.LOCATION;
+            case GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION: return GeckoPermissionSnapshot.Kind.NOTIFICATION;
+            case GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE: return GeckoPermissionSnapshot.Kind.STORAGE;
+            case GeckoSession.PermissionDelegate.PERMISSION_XR: return GeckoPermissionSnapshot.Kind.XR;
+            case GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE: return GeckoPermissionSnapshot.Kind.AUTOPLAY_QUIET;
+            case GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE: return GeckoPermissionSnapshot.Kind.AUTOPLAY_SOUND;
+            case GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS: return GeckoPermissionSnapshot.Kind.MEDIA_KEYS;
+            case GeckoSession.PermissionDelegate.PERMISSION_TRACKING: return GeckoPermissionSnapshot.Kind.TRACKING;
+            case GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS: return GeckoPermissionSnapshot.Kind.STORAGE_ACCESS;
+            case GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS: return GeckoPermissionSnapshot.Kind.LOCAL_DEVICE;
+            case GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS: return GeckoPermissionSnapshot.Kind.LOCAL_NETWORK;
+            default: return null;
+        }
+    }
+    private static GeckoPermissionSnapshot.Value value(int permissionValue) {
+        switch (permissionValue) {
+            case GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW: return GeckoPermissionSnapshot.Value.ALLOW;
+            case GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY: return GeckoPermissionSnapshot.Value.DENY;
+            case GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT: return GeckoPermissionSnapshot.Value.ASK;
+            default: return null;
+        }
+    }
+    private static GeckoPermissionSnapshot projectPermissions(GeckoPermissionSnapshot.Ticket ticket,
+            List<GeckoSession.PermissionDelegate.ContentPermission> permissions) {
+        try {
+            if (permissions == null || permissions.size() > GeckoPermissionSnapshot.Kind.values().length)
+                return GeckoPermissionSnapshot.failed(ticket);
+            ArrayList<GeckoPermissionSnapshot.Raw> rows=new ArrayList<>();
+            for (GeckoSession.PermissionDelegate.ContentPermission p : permissions) {
+                if(p==null) return GeckoPermissionSnapshot.failed(ticket);
+                rows.add(new GeckoPermissionSnapshot.Raw(p.uri,p.contextId,p.thirdPartyOrigin,p.privateMode,
+                        kind(p.permission),value(p.value)));
+            }
+            return GeckoPermissionSnapshot.checked(ticket,rows);
+        } catch (RuntimeException failure) { return GeckoPermissionSnapshot.failed(ticket); }
+    }
+    private void deliverPermissions(GeckoPermissionSnapshot snapshot, Consumer<GeckoPermissionSnapshot> sink) {
+        // Always post; even an already-resolved GeckoResult must not race host ticket installation.
+        if (!main.post(() -> {
+            if (!live(binding,session)) { state.cancelPermissions(snapshot.ticket); return; }
+            if (!state.finishPermissions(snapshot.ticket)) return;
+            try { sink.accept(snapshot); } catch (RuntimeException ignored) {}
+        })) state.cancelPermissions(snapshot.ticket);
+    }
+    GeckoPermissionSnapshot.Ticket readPermissions(Consumer<GeckoPermissionSnapshot> sink) {
+        uiThread();
+        if (sink==null || !live(binding,session) || runtime==null) return null;
+        GeckoPermissionSnapshot.Ticket ticket=state.beginPermissions(binding,session);
+        if(ticket==null) return null;
+        try {
+            // Pinned real API takes uri, contextId and privateBrowsing. Read one source scope only;
+            // never use the runtime-wide permission enumeration or mutate the native store.
+            GeckoResult<List<GeckoSession.PermissionDelegate.ContentPermission>> query=
+                    runtime.getStorageController().getPermissions(ticket.uri,ticket.contextId,false);
+            if(query==null) deliverPermissions(GeckoPermissionSnapshot.failed(ticket),sink);
+            else query.accept(rows -> deliverPermissions(projectPermissions(ticket,rows),sink),
+                    failure -> deliverPermissions(GeckoPermissionSnapshot.failed(ticket),sink));
+        } catch (RuntimeException | LinkageError failure) {
+            deliverPermissions(GeckoPermissionSnapshot.failed(ticket),sink);
+        }
+        return ticket;
+    }
+    void cancelPermissions(GeckoPermissionSnapshot.Ticket ticket) {
+        uiThread(); state.cancelPermissions(ticket);
     }
 
     boolean approveDownload(GeckoDownloadGate.Offer offer) {

@@ -20,9 +20,10 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 PY
 src="$root/app/src/main/java/app/omnipaws/browser"
 javac -proc:none -encoding UTF-8 -source 17 -target 17 -d "$tmp/pure" "$src"/{Spaces,WebPolicy}.java \
-    "$root/geckoview-probe/src/GeckoProbeOwnership.java" "$root/geckoview-backend/src/"{GeckoBrowserState,GeckoDownloadGate}.java \
-    "$root/geckoview-backend/tests/GeckoBrowserChecks.java"
+    "$root/geckoview-probe/src/GeckoProbeOwnership.java" "$root/geckoview-backend/src/"{GeckoBrowserState,GeckoDownloadGate,GeckoPermissionSnapshot}.java \
+    "$root/geckoview-backend/tests/"{GeckoBrowserChecks,GeckoPermissionSnapshotChecks}.java
 java -Xmx48m -cp "$tmp/pure" app.omnipaws.browser.GeckoBrowserChecks "$tmp/data"
+java -Xmx48m -cp "$tmp/pure" app.omnipaws.browser.GeckoPermissionSnapshotChecks "$tmp/data"
 javac -proc:none -encoding UTF-8 -source 17 -target 17 \
     -cp "$ANDROID_37_2_JAR:$tmp/gecko-classes.jar:$KOTLIN_STDLIB_JAR:$tmp/pure" \
     -d "$tmp/api" "$root/geckoview-backend/src/GeckoBrowserBackend.java"
