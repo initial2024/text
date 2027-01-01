@@ -35,3 +35,16 @@ Mozilla [固定源版本 ProxyChannelFilter.sys.mjs](https://github.com/mozilla-
 新大厅在打开浏览、退后台、丧失前台归属、销毁或重建时撤销精确列表和对话框身份，再禁用并关闭手工额度面板，避免旧回调跨大厅或进入后写入。复用的模型仍在锁内重新核验真实空间编号、归属、归档和记录版本。空间上限保持8，无真实设备/网页实验。现有 Gecko 手工翻译/本机时区换算不变；未迁移网页文件、网页选文、网站权限、密码库、系统悬浮窗、临时访客、扩展或应用内代理，也未加入 WebView 资源诊断面板。
 
 此阶段的编译产物全清单基于此前资源优化后的51类，再纳入两个新大厅源码及原本机模型产生的11个类，全部按完整类名/相对路径验收；不再使用早期49类的历史计数。现有1067项 Gecko 离线合成检查保留，并增加大厅精确归属、原登记/平台/命名/额度模型及源码连接结构检查。所有源码验证不执行 Android 或 Gecko 引擎、不打包APK，不能代替真机上的UI、储存隔离或最终发布验收。
+
+## 重建独立 Gecko 源码工程（只备源码，不构建 APK）
+
+```bash
+python3 -B geckoview-host/prepare-project.py prepare /path/to/new-empty-gecko-source
+python3 -B geckoview-host/prepare-project.py verify /path/to/new-empty-gecko-source
+```
+
+输出包括确切白名单的22个Java、9个资源、原有独立启动清单、SDK37.2/Java17/AGP9.5.3及ARM64 Gecko162.0.2的固定 Gradle 构建描述/依赖锁，以及原依赖图、完整类库存、清单摘要、组件许可记录和逐文件源码SHA-256账本（42个文件）。两个全新空目录应逐字相同。检查要求目的地位于源码树之外，拒绝复用非空目录、未审核的宿主/后端代码与额外资源、源/目标符号链接、错误 appId、变动或遗漏制品和许可账本。不拷贝旧app清单、整个WebView Java目录、旧profile或登录。
+
+`verify.sh` 和 `verify-android-source.sh` 都由这一准备器产生同一精确Java源集；后者仍限定官方SDK与已校验离线制品，重核依赖锁、元数据、重名类、真实合并清单与Java编译并拒绝生成任何APK/AAB/AAR。若云工作区消失，保留源提交及官方依赖摘要；用 ENGINE_162.md 固定官方坐标和已授权安装的正式工具链恢复，不修改版本、不换不明来源、不使用其他宿主二进制或旧账号目录。生成的是可恢复、可检查的源工程，不是成品或发行许可。正式发行的许可与通知缺口见 [组件许可记录](NOTICE_BOUNDARY.md)。
+
+**磁盘优先的正常 ARM64/native 配置。** 独立生成项目显式固定 `ndk { abiFilters 'arm64-v8a' }` 和 `packaging { jniLibs { useLegacyPackaging = false } }`，并由实际 AGP 的 `checkPreparedNativePolicy` 核对已解析的配置值。使用原正式单 ARM64 AAR，不另行缩减或修改任何引擎、资源、许可/NOTICE、消费者 R8 规则或 ELF。此前本来就是单 ABI，不能凭该配置宣称已经减少安装占用。后续真实 APK 需要核对二进制合并清单、非压缩/16 KiB 原生 ZIP 对齐、原文件哈希及真机安装/数据/cache GiB；这里只验证源码项目与构建配置。

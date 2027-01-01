@@ -18,9 +18,9 @@ bash "$root/tests/run.sh"
 bash "$root/tests/run-ledger.sh"
 python3 -B "$root/geckoview-host/tests/check-lobby-wiring.py"
 unzip -p "$GECKO_AAR" classes.jar > "$tmp/gecko.jar"
+python3 -B "$root/geckoview-host/tests/check-prepared-project.py"
+python3 -B "$root/geckoview-host/prepare-project.py" prepare "$tmp/project"
 javac -source 17 -target 17 -cp "$ANDROID_37_2_JAR:$tmp/gecko.jar:$KOTLIN_STDLIB_JAR" -d "$tmp/classes" \
-  "$app"/{Spaces,WebPolicy,Ui,ClockPanel,LocalTools,EmailNote,VaultKey,DeviceTranslation,PlatformGroup,Ledger,LedgerPanel}.java \
-  "$root/geckoview-probe/src/GeckoProbeOwnership.java" "$root/geckoview-backend/src/"*.java \
-  "$root/geckoview-host/src/"*.java
+  "$tmp/project/probe/src/main/java/app/omnipaws/browser/"*.java
 count=$(python3 -B "$root/geckoview-probe/check-classes.py" host "$tmp/classes")
 echo "GECKO_HOST_API_PASS classes=$count packaging=NONE engine=NOT_RUN"

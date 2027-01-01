@@ -16,22 +16,15 @@ printf '%s  %s\n' '1a6a396b9cd071f7040071fdd108718cb98c3c9f4960044f373b288993d19
 bash "$root/geckoview-probe/verify-graph.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp -a "$root/geckoview-probe/gradle-check/." "$tmp/"
-# Only this disposable project registers the distinct experimental host.
-sed -i "s/applicationId='app.omnipaws.compileprobe'/applicationId='app.omnipaws.geckobrowser'/; s/namespace='app.omnipaws.compileprobe'/namespace='app.omnipaws.browser'/" "$tmp/probe/build.gradle"
-cp "$root/geckoview-host/AndroidManifest.source-check.xml" "$tmp/probe/src/main/AndroidManifest.xml"
-cp -a "$root/app/src/main/res" "$tmp/probe/src/main/"
+# Recover a deterministic independent source project; verify exact inputs before any build output.
+python3 -B "$root/geckoview-host/prepare-project.py" prepare "$tmp"
+python3 -B "$root/geckoview-host/prepare-project.py" verify "$tmp"
 export ANDROID_USER_HOME="$tmp/android-user"
-mkdir -p "$ANDROID_USER_HOME" "$tmp/probe/src/main/java/app/omnipaws/browser"
+mkdir -p "$ANDROID_USER_HOME"
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > "$tmp/local.properties"
-app="$root/app/src/main/java/app/omnipaws/browser"
-cp "$app"/{Spaces,WebPolicy,Ui,ClockPanel,LocalTools,EmailNote,VaultKey,DeviceTranslation,PlatformGroup,Ledger,LedgerPanel}.java \
-   "$root/geckoview-probe/src/GeckoProbeOwnership.java" \
-   "$root/geckoview-backend/src/"*.java "$root/geckoview-host/src/"*.java \
-   "$tmp/probe/src/main/java/app/omnipaws/browser/"
 (cd "$tmp" && gradle --offline --no-daemon --console=plain --no-scan --max-workers=1 \
     "-Dorg.gradle.java.home=$JAVA_HOME" "-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/36.0.0/aapt2" \
-    -Pandroid.builder.sdkDownload=false :probe:checkReleaseAarMetadata \
+    -Pandroid.builder.sdkDownload=false :probe:checkPreparedNativePolicy :probe:checkReleaseAarMetadata \
     :probe:checkReleaseDuplicateClasses :probe:processReleaseMainManifest :probe:compileReleaseJavaWithJavac)
 python3 "$root/geckoview-host/check-merged-manifest.py" "$tmp/probe/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml" "$(cat "$root/geckoview-host/manifest-projection.sha256")"
 classes="$tmp/probe/build/intermediates/javac/release/compileReleaseJavaWithJavac/classes"
